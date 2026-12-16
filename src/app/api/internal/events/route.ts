@@ -14,7 +14,7 @@ const VALID_EVENT_TYPES = [
 ];
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "events.publish");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);

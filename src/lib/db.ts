@@ -1,4 +1,6 @@
 import Database from "better-sqlite3";
+import { defaultPolicy, profileAssignment, type AgentPolicy } from "./agent-policy";
+import { policySchema } from "./agent-schema";
 import fs from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
@@ -154,6 +156,13 @@ function migrate(db: Database.Database): void {
   addColumn(db, "sessions", "token TEXT");
   addColumn(db, "sessions", "agent_config_id TEXT");
 
+  // Profiles may be edited or removed while a child is running. Keep the launch
+  // identity and access policy on the session, independent of the live config.
+  addColumn(db, "agents", "policy TEXT");
+  addColumn(db, "sessions", "policy TEXT");
+  addColumn(db, "sessions", "agent_name TEXT");
+  addColumn(db, "sessions", "parent_session_id TEXT");
+
   // Migration: add task_id to sessions
   addColumn(db, "sessions", "task_id TEXT");
 
@@ -161,6 +170,7 @@ function migrate(db: Database.Database): void {
   addColumn(db, "sessions", "result_summary TEXT");
   addColumn(db, "sessions", "result_status TEXT");
   addColumn(db, "sessions", "result_files TEXT");
+  addColumn(db, "sessions", "result_findings TEXT");
   addColumn(db, "sessions", "result_decisions TEXT");
   addColumn(db, "sessions", "result_blockers TEXT");
   addColumn(db, "sessions", "result_next_steps TEXT");
@@ -242,6 +252,10 @@ function migrate(db: Database.Database): void {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_capture_project ON memory_capture_queue(project_id);
+    CREATE TABLE IF NOT EXISTS memory_checkpoints (
+      memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+      payload TEXT NOT NULL
+    );
     PRAGMA user_version = 1;
   `);
 
@@ -296,10 +310,14 @@ export type Session = {
   ended_at: number | null;
   token: string | null;
   agent_config_id: string | null;
+  agent_name: string | null;
+  parent_session_id: string | null;
+  policy: AgentPolicy | null;
   task_id: string | null;
   result_summary: string | null;
   result_status: string | null;
   result_files: string | null;
+  result_findings: string | null;
   result_decisions: string | null;
   result_blockers: string | null;
   result_next_steps: string | null;
@@ -546,24 +564,42 @@ export function deleteTask(projectId: string, id: string): void {
 
 // --- Sessions ---
 
+type SessionRow = Omit<Session, "policy"> & { policy: string | null };
+
+function readSession(row: SessionRow): Session {
+  // A damaged or missing profile snapshot must never turn into full access.
+  const policy = row.policy !== null
+    ? policySchema.parse(JSON.parse(row.policy))
+    : row.agent_config_id && row.role !== "master" ? { context_level: "prompt" as const, permissions: [] } : null;
+  return { ...row, policy };
+}
+
 export function listSessions(projectId: string): Session[] {
-  return db()
-    .prepare("SELECT * FROM sessions WHERE project_id = ? ORDER BY created_at DESC")
-    .all(projectId) as Session[];
+  return (db().prepare("SELECT * FROM sessions WHERE project_id = ? ORDER BY created_at DESC")
+    .all(projectId) as SessionRow[]).map(readSession);
+}
+
+type SessionSummary = Pick<Session, "id" | "agent_type" | "agent_config_id" | "agent_name" |
+  "parent_session_id" | "role" | "status" | "title" | "started_at" | "exit_code" | "task_id">;
+
+export function listSessionSummaries(projectId: string): SessionSummary[] {
+  return db().prepare(`SELECT id, agent_type, agent_config_id, agent_name, parent_session_id,
+    role, status, title, started_at, exit_code, task_id FROM sessions
+    WHERE project_id = ? ORDER BY created_at DESC`).all(projectId) as SessionSummary[];
 }
 
 export function getSession(projectId: string, id: string): Session | null {
   const row = db()
     .prepare("SELECT * FROM sessions WHERE id = ? AND project_id = ?")
-    .get(id, projectId);
-  return (row as Session) ?? null;
+    .get(id, projectId) as SessionRow | undefined;
+  return row ? readSession(row) : null;
 }
 
 export function getSessionByToken(token: string): Session | null {
   const row = db()
     .prepare("SELECT * FROM sessions WHERE token = ?")
-    .get(token);
-  return (row as Session) ?? null;
+    .get(token) as SessionRow | undefined;
+  return row ? readSession(row) : null;
 }
 
 export function getTaskBySession(projectId: string, sessionId: string, taskId: string): Task | null {
@@ -590,14 +626,17 @@ export function createSession(
     prompt: string;
     token?: string;
     agent_config_id?: string;
+    agent_name?: string;
+    parent_session_id?: string;
+    policy?: AgentPolicy | null;
     task_id?: string | null;
   }
 ): Session {
   const t = now();
   db()
     .prepare(
-      `INSERT INTO sessions (id, project_id, agent_type, role, title, prompt, status, current_step, output, created_at, started_at, token, agent_config_id, task_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'running', 'starting', '', ?, ?, ?, ?, ?)`
+      `INSERT INTO sessions (id, project_id, agent_type, role, title, prompt, status, current_step, output, created_at, started_at, token, agent_config_id, task_id, agent_name, parent_session_id, policy)
+       VALUES (?, ?, ?, ?, ?, ?, 'running', 'starting', '', ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.id,
@@ -610,7 +649,10 @@ export function createSession(
       t,
       input.token ?? null,
       input.agent_config_id ?? null,
-      input.task_id ?? null
+      input.task_id ?? null,
+      input.agent_name ?? null,
+      input.parent_session_id ?? null,
+      input.policy ? JSON.stringify(input.policy) : null
     );
   return getSession(projectId, input.id)!;
 }
@@ -627,6 +669,7 @@ export function updateSession(
     result_summary: string | null;
     result_status: string | null;
     result_files: string | null;
+    result_findings: string | null;
     result_decisions: string | null;
     result_blockers: string | null;
     result_next_steps: string | null;
@@ -639,7 +682,7 @@ export function updateSession(
   db()
     .prepare(
       `UPDATE sessions SET status = ?, current_step = ?, output = ?, exit_code = ?, ended_at = ?,
-       result_summary = ?, result_status = ?, result_files = ?, result_decisions = ?, result_blockers = ?, result_next_steps = ?, result_commits = ?
+       result_summary = ?, result_status = ?, result_files = ?, result_findings = ?, result_decisions = ?, result_blockers = ?, result_next_steps = ?, result_commits = ?
        WHERE id = ? AND project_id = ?`
     )
     .run(
@@ -651,6 +694,7 @@ export function updateSession(
       merged.result_summary,
       merged.result_status,
       merged.result_files,
+      merged.result_findings,
       merged.result_decisions,
       merged.result_blockers,
       merged.result_next_steps,
@@ -673,59 +717,26 @@ export function appendSessionOutput(
     .run(chunk, id, projectId);
 }
 
-/**
- * Atomically create a session and link it to a task.
- * Both operations succeed or both are rolled back.
- */
+export class TaskLaunchConflict extends Error {}
+
+/** Claim the task and create the session in the same write transaction. */
 export function createSessionWithTask(
   projectId: string,
-  sessionInput: {
-    id: string;
-    agent_type: string;
-    role: string;
-    title: string;
-    prompt: string;
-    token?: string;
-    agent_config_id?: string;
-  },
+  sessionInput: Parameters<typeof createSession>[1],
   taskId: string,
-  agentType: string
+  assignedAgent: string
 ): { session: Session; task: Task } {
-  const t = now();
-  const result = db().transaction(() => {
-    // Create session with task_id set
-    db()
-      .prepare(
-        `INSERT INTO sessions (id, project_id, agent_type, role, title, prompt, status, current_step, output, created_at, started_at, token, agent_config_id, task_id)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', 'starting', '', ?, ?, ?, ?, ?)`
-      )
-      .run(
-        sessionInput.id,
-        projectId,
-        sessionInput.agent_type,
-        sessionInput.role,
-        sessionInput.title,
-        sessionInput.prompt,
-        t,
-        t,
-        sessionInput.token ?? null,
-        sessionInput.agent_config_id ?? null,
-        taskId
-      );
-
-    // Link task to session and set queued
-    db()
-      .prepare(
-        `UPDATE tasks SET session_id = ?, assigned_agent = ?, status = 'queued', updated_at = ?
-         WHERE id = ? AND project_id = ?`
-      )
-      .run(sessionInput.id, agentType, t, taskId, projectId);
-
-    const session = getSession(projectId, sessionInput.id)!;
-    const task = getTask(projectId, taskId)!;
-    return { session, task };
+  return db().transaction(() => {
+    const claim = db().prepare(
+      `UPDATE tasks SET session_id = ?, assigned_agent = ?, status = 'queued', updated_at = ?
+       WHERE id = ? AND project_id = ? AND status IN ('todo', 'queued')
+       AND NOT EXISTS (SELECT 1 FROM sessions WHERE task_id = tasks.id
+         AND project_id = tasks.project_id AND status = 'running')`
+    ).run(sessionInput.id, assignedAgent, now(), taskId, projectId);
+    if (!claim.changes) throw new TaskLaunchConflict("This task is already running or no longer ready to start.");
+    const session = createSession(projectId, { ...sessionInput, task_id: taskId });
+    return { session, task: getTask(projectId, taskId)! };
   })();
-  return result;
 }
 
 // --- Agent orchestration (project-scoped team config) ---
@@ -738,6 +749,7 @@ export type AgentConfig = {
   name: string;
   agent_type: string;
   role: AgentRole;
+  policy: AgentPolicy | null;
   created_at: number;
 };
 
@@ -746,42 +758,50 @@ export type Orchestration = {
   subagents: AgentConfig[];
 };
 
+type AgentRow = Omit<AgentConfig, "policy"> & { policy: string | null };
+
+function readAgent(row: AgentRow): AgentConfig {
+  const policy = row.role === "master" ? null
+    : row.policy === null ? defaultPolicy(row.role) : policySchema.parse(JSON.parse(row.policy));
+  return { ...row, policy };
+}
+
 export function listAgents(projectId: string): AgentConfig[] {
-  return db()
-    .prepare("SELECT * FROM agents WHERE project_id = ? ORDER BY created_at ASC, id ASC")
-    .all(projectId) as AgentConfig[];
+  return (db().prepare("SELECT * FROM agents WHERE project_id = ? ORDER BY created_at ASC, id ASC")
+    .all(projectId) as AgentRow[]).map(readAgent);
 }
 
 export function getAgent(projectId: string, id: string): AgentConfig | null {
-  const row = db()
-    .prepare("SELECT * FROM agents WHERE id = ? AND project_id = ?")
-    .get(id, projectId);
-  return (row as AgentConfig) ?? null;
+  const row = db().prepare("SELECT * FROM agents WHERE id = ? AND project_id = ?")
+    .get(id, projectId) as AgentRow | undefined;
+  return row ? readAgent(row) : null;
 }
 
 export function createAgent(
   projectId: string,
-  input: { id: string; name: string; agent_type: string; role: AgentRole }
+  input: { id: string; name: string; agent_type: string; role: AgentRole; policy?: AgentPolicy }
 ): AgentConfig {
-  db()
-    .prepare(
-      `INSERT INTO agents (id, project_id, name, agent_type, role, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    )
-    .run(input.id, projectId, input.name, input.agent_type, input.role, now());
+  db().prepare(`INSERT INTO agents (id, project_id, name, agent_type, role, created_at, policy)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(input.id, projectId, input.name, input.agent_type, input.role, now(),
+      input.role === "master" ? null : JSON.stringify(input.policy ?? defaultPolicy(input.role)));
   return getAgent(projectId, input.id)!;
 }
 
-export function renameAgent(projectId: string, id: string, name: string): AgentConfig | null {
-  db().prepare("UPDATE agents SET name = ? WHERE id = ? AND project_id = ?").run(name, id, projectId);
-  return getAgent(projectId, id);
+export function updateAgent(projectId: string, agent: AgentConfig): AgentConfig {
+  db().prepare("UPDATE agents SET name = ?, agent_type = ?, role = ?, policy = ? WHERE id = ? AND project_id = ?")
+    .run(agent.name, agent.agent_type, agent.role, agent.policy ? JSON.stringify(agent.policy) : null, agent.id, projectId);
+  return getAgent(projectId, agent.id)!;
 }
 
 export function deleteAgent(projectId: string, id: string): void {
-  db()
-    .prepare("UPDATE agent_config SET master_agent_id = NULL WHERE project_id = ? AND master_agent_id = ?")
-    .run(projectId, id);
-  db().prepare("DELETE FROM agents WHERE id = ? AND project_id = ?").run(id, projectId);
+  db().transaction(() => {
+    db().prepare("UPDATE agent_config SET master_agent_id = NULL WHERE project_id = ? AND master_agent_id = ?")
+      .run(projectId, id);
+    db().prepare("UPDATE tasks SET assigned_agent = NULL WHERE project_id = ? AND assigned_agent = ?")
+      .run(projectId, profileAssignment(id));
+    db().prepare("DELETE FROM agents WHERE id = ? AND project_id = ?").run(id, projectId);
+  })();
 }
 
 /** Set (or replace) the single master agent for a project. Never creates a duplicate master. */
@@ -926,11 +946,27 @@ export function listMemories(
     task_id?: string;
     session_id?: string;
     includeArchived?: boolean;
+    visibleTo?: { sessionId?: string | null; taskId?: string | null; scopes?: MemoryScope[] };
   }
 ): Memory[] {
   let sql = "SELECT * FROM memories WHERE project_id = ?";
   const params: unknown[] = [projectId];
 
+  if (filters?.visibleTo) {
+    const { sessionId, taskId, scopes } = filters.visibleTo;
+    const predicates: string[] = [];
+    if (!scopes || scopes.includes("project_shared")) predicates.push("scope = 'project_shared'");
+    if (taskId && (!scopes || scopes.includes("task"))) {
+      predicates.push("(scope = 'task' AND task_id = ?)");
+      params.push(taskId);
+    }
+    if (sessionId && (!scopes || scopes.includes("agent_private"))) {
+      predicates.push("(scope = 'agent_private' AND session_id = ?)");
+      params.push(sessionId);
+    }
+    if (!predicates.length) return [];
+    sql += " AND (" + predicates.join(" OR ") + ")";
+  }
   if (filters?.scope) {
     sql += " AND scope = ?";
     params.push(filters.scope);
@@ -964,12 +1000,13 @@ export function updateMemory(
   if (!existing) return null;
   if (existing.archived_at !== null) return null;
   const merged = { ...existing, ...patch, updated_at: now() };
-  db()
-    .prepare(
-      `UPDATE memories SET content = ?, type = ?, importance = ?, updated_at = ?
-       WHERE id = ? AND project_id = ?`
-    )
-    .run(merged.content, merged.type, merged.importance, merged.updated_at, id, projectId);
+  db().transaction(() => {
+    db().prepare(`UPDATE memories SET content = ?, type = ?, importance = ?, updated_at = ?
+      WHERE id = ? AND project_id = ?`)
+      .run(merged.content, merged.type, merged.importance, merged.updated_at, id, projectId);
+    // A free-text edit replaces the structured note. Never show stale detail.
+    if (merged.content !== existing.content) db().prepare("DELETE FROM memory_checkpoints WHERE memory_id = ?").run(id);
+  })();
   return getMemory(projectId, id);
 }
 

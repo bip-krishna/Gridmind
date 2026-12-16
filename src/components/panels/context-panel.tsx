@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, CardHeader, Confirmation, CopyButton, Empty, Field, Input, Textarea, TabBar, Tab } from "@/components/ui";
-import { fmtDate } from "@/lib/utils";
+import { fmtDate, fmtTime } from "@/lib/utils";
+import type { Checkpoint } from "@/lib/checkpoint-fields";
 
 type ContextEntry = { key: string; value: string };
 type Decision = { id: string; title: string; body: string; status: string; created_at: number };
@@ -14,7 +15,56 @@ type MemoryEntry = {
   importance: number;
   source: string;
   created_at: number;
+  checkpoint?: Checkpoint;
 };
+
+const memoryFilters = {
+  all: "All Memories", checkpoint: "Checkpoints", fact: "Facts",
+  constraint: "Constraints", discovery: "Discoveries", note: "Notes",
+};
+const checkpointSections = [
+  ["blockers", "Blockers"], ["next_steps", "Next steps"], ["decisions", "Decisions"],
+  ["findings", "Findings"], ["files", "Files"], ["commits", "Commits"],
+] as const;
+
+function CheckpointCard({ checkpoint, createdAt }: { checkpoint: Checkpoint; createdAt: number }) {
+  const { origin, agent, status, summary } = checkpoint;
+  const sections = checkpointSections.filter(([field]) => checkpoint[field]?.length);
+  const tone = status === "done" ? "green" : status === "blocked" ? "amber" : status === "failed" ? "red" : "dim";
+  return (
+    <article className="rounded-md border border-border bg-bg-elevated p-3 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+        <h4 className="font-medium text-fg">{origin === "automatic" ? "Automatic checkpoint" : "Agent-written checkpoint"}</h4>
+        <Badge tone={tone} className="capitalize">{status.replaceAll("_", " ")}</Badge>
+        <time className="ml-auto text-[10px] tabular-nums text-fg-dim" dateTime={new Date(createdAt).toISOString()}>
+          {fmtDate(createdAt)} · {fmtTime(createdAt)}
+        </time>
+      </div>
+      <p className="mt-1 text-[11px] text-fg-muted"><bdi>{agent}</bdi></p>
+      <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-relaxed text-fg">{summary}</p>
+      {sections.length > 0 && (
+        <details className="mt-2 border-t border-border text-[11px] text-fg-muted">
+          <summary className="cursor-pointer pt-2 font-medium hover:text-fg">
+            Checkpoint details
+            <span className="sr-only"> for {agent} at {fmtTime(createdAt)}</span>
+          </summary>
+          {sections.map(([field, label]) => (
+            <div key={field} className="mt-2">
+              <h5 className={field === "blockers" ? "font-medium text-amber" : "font-medium text-fg"}>{label}</h5>
+              <ul className="mt-1 list-disc space-y-1 pl-4 leading-relaxed">
+                {checkpoint[field]?.map((value, index) => (
+                  <li key={index} className="whitespace-pre-wrap">
+                    {field === "files" || field === "commits" ? <code>{value}</code> : value}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </details>
+      )}
+    </article>
+  );
+}
 
 export function ContextPanel({ projectId, refreshKey }: { projectId: string; refreshKey: number }) {
   const [entries, setEntries] = useState<ContextEntry[]>([]);
@@ -92,7 +142,9 @@ export function ContextPanel({ projectId, refreshKey }: { projectId: string; ref
   }
 
   const filteredDecisions = statusFilter === "all" ? decisions : decisions.filter((d) => d.status === statusFilter);
-  const filteredMemories = memFilter === "all" ? memories : memories.filter((m) => m.type === memFilter);
+  const checkpoints = memories.filter((m) => m.checkpoint).sort((a, b) => b.created_at - a.created_at);
+  const filteredMemories = memFilter === "all" ? memories
+    : memFilter === "checkpoint" ? checkpoints : memories.filter((m) => m.type === memFilter);
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -205,29 +257,33 @@ export function ContextPanel({ projectId, refreshKey }: { projectId: string; ref
       </div>
 
       {/* Right Column: Project Memories & Auto-Captured Context */}
-      <div className="flex flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-4">
         <Card>
           <CardHeader
             title="Project Memory & Learned Context"
-            subtitle="Auto-captured git commits, task completions, and agent knowledge"
-            right={<Badge tone="green">{memories.length} memories</Badge>}
+            subtitle="Shared notes and checkpoints from agents and Gridmind"
+            right={<Badge tone="green">{memories.length} {memories.length === 1 ? "memory" : "memories"}</Badge>}
           />
           <TabBar>
-            {(["all", "fact", "constraint", "discovery", "note"] as const).map((f) => (
-              <Tab key={f} active={memFilter === f} onClick={() => setMemFilter(f)}>
-                {f === "all" ? "All Memories" : f.charAt(0).toUpperCase() + f.slice(1) + "s"}
+            {Object.entries(memoryFilters).map(([filter, label]) => (
+              <Tab key={filter} active={memFilter === filter} onClick={() => setMemFilter(filter)}
+                count={filter === "checkpoint" ? checkpoints.length : undefined}>
+                {label}
               </Tab>
             ))}
           </TabBar>
           <div className="p-2">
             {filteredMemories.length === 0 ? (
               <Empty
-                title="No memories recorded yet"
-                hint="Agents automatically capture git commits, task completions, and architectural facts here."
+                title={memFilter === "checkpoint" ? "No shared checkpoints yet" : "No memories in this view"}
+                hint={memFilter === "checkpoint"
+                  ? "Ask a connected agent to save a shared checkpoint at its next milestone."
+                  : "Shared findings, decisions and work updates appear here."}
               />
             ) : (
               <div className="flex flex-col gap-1.5 max-h-[720px] overflow-y-auto">
                 {filteredMemories.map((m) => {
+                  if (m.checkpoint) return <CheckpointCard key={m.id} checkpoint={m.checkpoint} createdAt={m.created_at} />;
                   const isCommit = m.content.startsWith("Git commit");
                   const isTask = m.content.startsWith("Task completed");
                   return (

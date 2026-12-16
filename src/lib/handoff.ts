@@ -114,6 +114,7 @@ export function retrieveTaskHandoffs(options: {
   projectId: string;
   taskId: string;
   maxTokens?: number; // default 600 tokens (~2400 chars)
+  includeSourceTitle?: boolean;
 }): TaskHandoffsResult {
   const { projectId, taskId, maxTokens = 600 } = options;
 
@@ -137,7 +138,7 @@ export function retrieveTaskHandoffs(options: {
   // 2. Resolve source task titles for clean display
   const taskTitleMap = new Map<string, string>();
   for (const h of relevantCandidates) {
-    if (!taskTitleMap.has(h.source_task_id)) {
+    if (options.includeSourceTitle !== false && !taskTitleMap.has(h.source_task_id)) {
       const srcTask = getTask(projectId, h.source_task_id);
       taskTitleMap.set(h.source_task_id, srcTask?.title || h.source_task_id);
     }

@@ -5,6 +5,7 @@ import { Badge, Button, Card, CardHeader, Confirmation, Empty, Field, Input, Sel
 import { timeAgo, cn } from "@/lib/utils";
 import { MiniChain } from "@/components/topology";
 import { memberToCard, type AgentCardInfo } from "@/lib/topology";
+import { profileAssignment, profileLabel } from "@/lib/agent-policy";
 import type { AgentRole } from "@/lib/db";
 
 type Task = {
@@ -42,6 +43,36 @@ const STATUSES = ["todo", "queued", "in_progress", "blocked", "done", "failed"] 
 
 type TeamMember = { id: string; name: string; agent_type: string; role: AgentRole };
 
+function assignmentLabel(value: string | null, subs: AgentCardInfo[]) {
+  if (value === "master" || value === "auto") return "Auto / Master";
+  if (!value?.startsWith("agent:")) return value || "Unassigned";
+  return subs.find((member) => profileAssignment(member.id) === value)?.name ?? "Unavailable profile";
+}
+
+function AssignmentOptions({ subs, value }: { subs: AgentCardInfo[]; value: string | null }) {
+  return (
+    <>
+      <option value="" disabled>Unassigned</option>
+      {value?.startsWith("agent:") && !subs.some((s) => profileAssignment(s.id) === value) && (
+        <option value={value} disabled>Unavailable profile</option>
+      )}
+      <option value="auto">Auto / Master</option>
+      {subs.length > 0 && (
+        <optgroup label="Subagents">
+          {subs.map((s) => (
+            <option key={s.id} value={profileAssignment(s.id)}>{s.name} · {s.role} · {s.agent_type}</option>
+          ))}
+        </optgroup>
+      )}
+      <optgroup label="CLI only">
+        <option value="opencode">OpenCode</option>
+        <option value="codex">Codex</option>
+        <option value="hermes">Hermes</option>
+      </optgroup>
+    </>
+  );
+}
+
 export function TasksPanel({ projectId, refreshKey }: { projectId: string; refreshKey: number }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [handoffs, setHandoffs] = useState<HandoffItem[]>([]);
@@ -51,6 +82,7 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
   const [priority, setPriority] = useState("medium");
   const [assignedAgent, setAssignedAgent] = useState("opencode");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<string>("all");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
@@ -74,7 +106,7 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
     const adapters = (setup as { adapters?: Record<string, { available: boolean; label: string }> }).adapters ?? {};
     if (orch) {
       setMaster(orch.master ? memberToCard(orch.master, adapters) : null);
-      setSubs(orch.subagents.map((s) => memberToCard(s, adapters)));
+      setSubs(orch.subagents.map((s) => memberToCard({ ...s, name: profileLabel(s, orch.subagents) }, adapters)));
     }
   }
 
@@ -88,28 +120,41 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
   async function create() {
     if (!title.trim()) return;
     setBusy(true);
+    setError(null);
     try {
-      await fetch(`/api/projects/${projectId}/tasks`, {
+      const res = await fetch(`/api/projects/${projectId}/tasks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: title.trim(), description, priority, assigned_agent: assignedAgent }),
       });
+      if (!res.ok) {
+        setError((await res.json()).error || "Could not create this task.");
+        return;
+      }
       setTitle("");
       setDescription("");
       setShowForm(false);
       await load();
+    } catch {
+      setError("Could not reach Gridmind. Check the server and try again.");
     } finally {
       setBusy(false);
     }
   }
 
   async function patch(taskId: string, patchBody: Record<string, unknown>) {
-    await fetch(`/api/projects/${projectId}/tasks`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ taskId, ...patchBody }),
-    });
-    await load();
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tasks`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId, ...patchBody }),
+      });
+      if (!res.ok) setError((await res.json()).error || "Could not update this task.");
+      await load();
+    } catch {
+      setError("Could not reach Gridmind. Check the server and try again.");
+    }
   }
 
   async function remove(taskId: string) {
@@ -141,18 +186,18 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
           />
           {showWorkflowGraph && (
             <div className="p-4 border-t border-border overflow-x-auto">
-              <WorkflowChainVisualization tasks={tasks} handoffs={handoffs} />
+              <WorkflowChainVisualization tasks={tasks} handoffs={handoffs} subs={subs} />
             </div>
           )}
         </Card>
       )}
 
-      {/* Auto-dispatch */}
+      {/* Master assignments */}
       {autoTasks.length > 0 && (
         <Card>
           <CardHeader
-            title="Dispatch via Master"
-            subtitle="Auto-assigned tasks route through the configured master."
+            title="Master assignments"
+            subtitle="The master can review these tasks and plan work."
             right={<Badge tone="accent">{autoTasks.length}</Badge>}
           />
           <div className="grid grid-cols-1 gap-3 p-3 md:grid-cols-2">
@@ -184,6 +229,10 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
             </Tab>
           ))}
         </TabBar>
+        <p className="px-3.5 pt-3 text-[11px] text-fg-muted">
+          Assign a saved subagent here, then open <strong>Agents</strong> to start a run with this task.
+        </p>
+        {error && <p role="alert" className="px-3.5 pt-2 text-xs text-red">{error}</p>}
 
         {showForm && (
           <div className="border-b border-border p-4">
@@ -198,7 +247,7 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
                   <Textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Acceptance criteria, notes…" />
                 </Field>
               </div>
-              <div className="flex flex-col gap-4">
+              <div className="flex min-w-0 flex-col gap-4">
                 <Field label="Priority">
                   <Select value={priority} onChange={(e) => setPriority(e.target.value)}>
                     <option value="low">low</option>
@@ -208,11 +257,8 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
                   </Select>
                 </Field>
                 <Field label="Assign to">
-                  <Select value={assignedAgent} onChange={(e) => setAssignedAgent(e.target.value)}>
-                    <option value="auto">Auto / Master</option>
-                    <option value="opencode">OpenCode</option>
-                    <option value="codex">Codex</option>
-                    <option value="hermes">Hermes</option>
+                  <Select value={assignedAgent} onChange={(e) => setAssignedAgent(e.target.value)} className="max-w-full">
+                    <AssignmentOptions subs={subs} value={assignedAgent} />
                   </Select>
                 </Field>
               </div>
@@ -239,6 +285,7 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
                   <TaskRow
                     key={t.id}
                     task={t}
+                    subs={subs}
                     outgoingHandoff={outgoingHandoff}
                     incomingHandoff={incomingHandoff}
                     isExpanded={isExpanded}
@@ -263,22 +310,24 @@ export function TasksPanel({ projectId, refreshKey }: { projectId: string; refre
 function WorkflowChainVisualization({
   tasks,
   handoffs,
+  subs,
 }: {
   tasks: Task[];
   handoffs: HandoffItem[];
+  subs: AgentCardInfo[];
 }) {
   return (
     <div className="flex items-center gap-3 overflow-x-auto py-2">
       {tasks.map((t, idx) => {
         const outHandoff = handoffs.find((h) => h.source_task_id === t.id);
-        const agentName = t.assigned_agent || "unassigned";
+        const agentName = assignmentLabel(t.assigned_agent, subs);
 
         return (
           <div key={t.id} className="flex items-center gap-3 shrink-0">
             {/* Task Node */}
             <div className="w-52 rounded-lg border border-border bg-bg-elevated p-3 hover:border-border-strong transition-colors">
               <div className="flex items-center justify-between gap-1 text-[10px] text-fg-dim">
-                <span className="font-semibold text-fg uppercase">{agentName}</span>
+                <span className="truncate font-semibold text-fg" title={agentName}>{agentName}</span>
                 <Badge tone={t.status === "done" ? "green" : t.status === "in_progress" ? "amber" : "dim"}>
                   {t.status.replace("_", " ")}
                 </Badge>
@@ -358,6 +407,7 @@ function WorkflowChainVisualization({
 
 function TaskRow({
   task,
+  subs,
   outgoingHandoff,
   incomingHandoff,
   isExpanded,
@@ -370,6 +420,7 @@ function TaskRow({
   onCancelDelete,
 }: {
   task: Task;
+  subs: AgentCardInfo[];
   outgoingHandoff?: HandoffItem;
   incomingHandoff?: HandoffItem;
   isExpanded: boolean;
@@ -396,7 +447,7 @@ function TaskRow({
     <div className="group flex flex-col py-2 px-2.5 hover:bg-bg-subtle/40 rounded-md transition-colors">
       <div className="flex items-start gap-3">
         <div className="flex flex-col gap-1 pt-0.5">
-          <Select value={task.status} onChange={(e) => onStatus(e.target.value)} className="h-6 w-28 text-[10px] px-1.5">
+          <Select aria-label={`Status of ${task.title}`} value={task.status} onChange={(e) => onStatus(e.target.value)} className="h-6 w-28 text-[10px] px-1.5">
             <option value="todo">todo</option>
             <option value="queued">queued</option>
             <option value="in_progress">in_progress</option>
@@ -450,16 +501,13 @@ function TaskRow({
 
           <div className="mt-1.5 flex items-center gap-3 text-[10px] text-fg-dim flex-wrap">
             <Select
+              aria-label={`Assign ${task.title} to`}
               value={task.assigned_agent === "master" ? "auto" : (task.assigned_agent ?? "")}
               onChange={(e) => onAssign(e.target.value)}
-              className="h-5 w-24 text-[10px] px-1.5"
+              className="h-6 w-52 max-w-full truncate px-1.5 text-[11px]"
               onClick={(e) => e.stopPropagation()}
             >
-              <option value="" disabled>unassigned</option>
-              <option value="auto">Auto / Master</option>
-              <option value="opencode">OpenCode</option>
-              <option value="codex">Codex</option>
-              <option value="hermes">Hermes</option>
+              <AssignmentOptions value={task.assigned_agent} subs={subs} />
             </Select>
 
             {task.session_id && (
@@ -499,7 +547,7 @@ function TaskRow({
 
             <div className="rounded border border-border p-2 bg-bg-subtle">
               <div className="text-[9px] text-fg-dim uppercase">2. Agent</div>
-              <div className="text-fg">{task.assigned_agent || "unassigned"}</div>
+              <div className="break-all text-fg">{assignmentLabel(task.assigned_agent, subs)}</div>
               <div className="text-[10px] text-fg-dim truncate">
                 {task.session_id ? `id: ${task.session_id.slice(0, 8)}` : "no active session"}
               </div>

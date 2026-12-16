@@ -1,4 +1,5 @@
 import type { AgentRole } from "@/lib/db";
+import { profileAssignment, profileLabel } from "./agent-policy";
 
 export type AgentCardInfo = {
   id: string;
@@ -27,6 +28,7 @@ type OrchestrationLike = {
 };
 
 type SessionLike = {
+  agent_config_id?: string | null;
   id: string;
   agent_type: string;
   role: string;
@@ -75,13 +77,12 @@ export function memberToCard(
   };
 }
 
-function matchesAgentType(s: { agent_type: string }, agentType: string): boolean {
-  return s.agent_type === agentType;
-}
-
 /** Latest session for an agent: prefer live sessions, then most recent by started_at. */
 function latestSession(card: TopologyMember, sessions: SessionLike[]): SessionLike | null {
-  const ofType = sessions.filter((s) => matchesAgentType(s, card.agent_type));
+  // CLI names are not identities. Only the single lead can be inferred from
+  // older sessions which do not have a saved agent_config_id.
+  const ofType = sessions.filter((s) => s.agent_config_id === card.id ||
+    (!s.agent_config_id && card.role === "master" && s.role === "master" && s.agent_type === card.agent_type));
   if (ofType.length === 0) return null;
   const active = ofType.find((s) => s.active);
   if (active) return active;
@@ -92,7 +93,7 @@ function latestTaskTitle(card: TopologyMember, tasks: TaskLike[]): string | null
   const isMaster = card.role === "master";
   const relevant = tasks.filter((t) => {
     if (isMaster) return t.assigned_agent === "auto" || t.assigned_agent === "master";
-    return t.assigned_agent === card.agent_type;
+    return t.assigned_agent === profileAssignment(card.id);
   });
   if (relevant.length === 0) return null;
   return (
@@ -122,7 +123,7 @@ export function composeTopologyCards(opts: {
     const role = normalizeRole(a.role);
     return {
       id: a.id,
-      name: a.name,
+      name: role === "master" ? a.name : profileLabel(a, orchestration.subagents),
       agent_type: a.agent_type,
       role,
       connected,

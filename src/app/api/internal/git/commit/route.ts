@@ -1,4 +1,5 @@
-import { captureMemory } from "@/lib/memory-capture";
+import { captureCommit, commitSubject } from "@/lib/git-checkpoint";
+import { hasPermission } from "@/lib/agent-policy";
 import { NextResponse } from "next/server";
 import { authenticateAgent } from "@/lib/internal-auth";
 import { resolveSessionWorktree, runGitSafe } from "@/lib/git-internal";
@@ -10,7 +11,7 @@ export const runtime = "nodejs";
 const MAX_MESSAGE_LENGTH = 500;
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "git.commit");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   let body: Record<string, unknown> = {};
@@ -37,7 +38,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: resolved.error }, { status: resolved.status });
   }
 
-  let memoryCapture = { captured: true, pending: 0 };
+  let memoryCapture = { captured: false, pending: 0 };
 
   const { worktreePath, task, projectId } = resolved;
 
@@ -67,18 +68,14 @@ export async function POST(req: Request) {
       updateTask(projectId, task.id, { latest_commit: commitSha });
     }
 
-    // Auto-record commit to project memory so agents/system share context automatically
+    // Commit, memory and project context are independent grants.
     try {
-      memoryCapture = captureMemory(projectId, {
-        scope: "project_shared",
-        type: "fact",
-        content: `Git commit ${shortSha} on ${branch}: "${message}"`,
-        importance: 2,
-        source: "agent",
-        session_id: auth.session.id,
-        task_id: task?.id ?? null,
+      memoryCapture = await captureCommit({
+        projectId, worktreePath, commitSha, message, branch, session: auth.session, taskId: task?.id,
       });
-      setContext(projectId, "latest_commit", `${shortSha} — ${message}`);
+      if (hasPermission(auth.session.policy, "context.write")) {
+        setContext(projectId, "latest_commit", `${shortSha} — ${commitSubject(message)}`);
+      }
     } catch {
       return NextResponse.json({ error: "Commit succeeded, but memory capture failed. Do not repeat the commit; save its summary with record_memory.", commit_succeeded: true, commit_sha: commitSha }, { status: 500 });
     }

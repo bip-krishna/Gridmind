@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createRequire } from "module"; const require = createRequire(import.meta.url);
+import { createRequire } from "node:module"; const require = createRequire(import.meta.url);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -42440,14 +42440,20 @@ var GridMindClient = class {
       issue_number: issueNumber
     });
   }
-  /**
-   * Stage 5C: Record structured task execution result for current session.
-   */
+  async checkpoint(input2) {
+    return this.request(
+      "POST",
+      "/api/internal/checkpoints",
+      input2
+    );
+  }
+  /** Record the structured result for the current session. */
   async reportResult(sessionId, input2) {
     return this.request("POST", `/api/internal/sessions/${encodeURIComponent(sessionId)}/result`, {
       summary: input2.summary,
       status: input2.status,
       files: input2.files,
+      findings: input2.findings,
       decisions: input2.decisions,
       blockers: input2.blockers,
       next_steps: input2.nextSteps,
@@ -42470,6 +42476,8 @@ function registerReadTools(server, client) {
               type: "text",
               text: JSON.stringify({
                 session_id: result.session_id,
+                agent_config_id: result.agent_config_id,
+                policy: result.policy,
                 project_id: result.project_id,
                 task_id: result.task_id,
                 role: result.role,
@@ -42579,8 +42587,37 @@ function registerReadTools(server, client) {
   );
 }
 
+// src/lib/checkpoint-fields.ts
+var details = external_exports.array(external_exports.string().trim().min(1).max(400)).max(8).optional();
+var checkpointFields = {
+  summary: external_exports.string().trim().min(1).max(1200).describe("What changed and what was verified, in a few sentences."),
+  status: external_exports.enum(["milestone", "done", "blocked", "failed"]).optional(),
+  findings: details,
+  decisions: details,
+  blockers: details,
+  next_steps: details,
+  files: external_exports.array(external_exports.string().trim().min(1).max(250)).max(20).optional(),
+  commits: external_exports.array(external_exports.string().trim().min(1).max(160)).max(10).optional()
+};
+var checkpointSchema = external_exports.strictObject(checkpointFields);
+
 // src/mcp/tools/write-tools.ts
 function registerWriteTools(server, client) {
+  server.registerTool("gridmind_checkpoint", {
+    description: "Save a concise milestone, blocker or final update using this session's memory permissions. Omit scope for the allowed project, assigned task or private default. Never include transcripts or credentials. Decisions here are notes only.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: external_exports.strictObject({
+      ...checkpointFields,
+      scope: external_exports.enum(["project_shared", "task", "agent_private"]).optional()
+    })
+  }, async (input2) => {
+    try {
+      const result = await client.checkpoint(input2);
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    } catch (error62) {
+      return { isError: true, content: [{ type: "text", text: error62 instanceof Error ? error62.message : String(error62) }] };
+    }
+  });
   server.tool(
     "gridmind_record_memory",
     "Record a persistent memory into GridMind. Scope can be project_shared (visible to team), agent_private (visible only to this session), or task (attached to task context). Content is limited to 4000 characters.",

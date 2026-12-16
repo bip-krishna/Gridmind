@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 // Existing suites create/delete fixture repos. Keep every fixture, DB and agent
 // command in a disposable directory; never point these suites at a user's server.
 const allSuites = [
-  "agent-api", "stage2-lifecycle", "audit-regression", "stage3-worktree",
+  "subagents", "agent-api", "stage2-lifecycle", "audit-regression", "stage3-worktree",
   "stage4-memory", "stage4-retrieval", "stage4-security", "stage4-task-auth",
   "mcp-stage5a", "stage5b-handoffs", "stage5c-git-github", "terminal-pty",
 ];
@@ -25,7 +25,15 @@ fs.mkdirSync(".test-build", { recursive: true });
 const testFiles = fs.mkdtempSync(path.join(".test-build", "integration-"));
 for (const dir of [bin, home, repos]) fs.mkdirSync(dir);
 for (const agent of ["opencode", "codex", "hermes"]) {
-  fs.writeFileSync(path.join(bin, agent), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo fixture-agent; exit 0; fi\nif [ "$#" -eq 0 ]; then printf "Interactive agent fixture ready\\n"; exec /bin/sh -i; fi\necho "$$" >> "$GRIDMIND_TEST_PID_FILE"\nexec /bin/sleep 300\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, agent), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo fixture-agent; exit 0; fi
+if [ "$#" -eq 0 ]; then printf "Interactive agent fixture ready\\n"; exec /bin/sh -i; fi
+echo "$$" >> "$GRIDMIND_TEST_PID_FILE"
+if [ -n "$GRIDMIND_AGENT_ID" ]; then
+  printf '%s\\n' "$GRIDMIND_AGENT_ID" "$PWD" "$@" > "$GRIDMIND_TEST_PID_FILE.$GRIDMIND_SESSION_ID"
+fi
+exec /bin/sleep 300
+`, { mode: 0o755 });
 }
 // macOS /usr/bin/git invokes xcrun, whose cache is outside the fixture directory.
 if (process.platform === "darwin" && fs.existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) {

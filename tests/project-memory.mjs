@@ -12,7 +12,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { initialize, doctor, launcher } from "../cli/setup.mjs";
 import { projectInfo, projectRoot } from "../cli/project.mjs";
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "gridmind-project-"));
+// Match projectRoot's canonical path on systems where the temp directory is a symlink.
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gridmind-project-")));
 const repo = path.join(root, "project with spaces");
 fs.mkdirSync(repo);
 const run = (args, cwd = repo) => spawnSync(process.execPath, [launcher, ...args], { cwd, encoding: "utf8", timeout: 10000 });
@@ -46,6 +47,11 @@ test("one init configures supported clients, preserves comments/settings and add
     assert.deepEqual(config.mcpServers.gridmind.args, codex.mcp_servers.gridmind.args);
   }
   assert.match(fs.readFileSync(path.join(repo, "AGENTS.md"), "utf8"), /Keep existing behavior/);
+  for (const file of ["AGENTS.md", "CLAUDE.md", ".cursor/rules/gridmind.mdc"]) {
+    const instructions = fs.readFileSync(path.join(repo, file), "utf8");
+    assert.match(instructions, /gridmind_checkpoint/);
+    assert.match(instructions, /scoped Gridmind API/);
+  }
   assert.ok(fs.existsSync(path.join(repo, ".gridmind/backups")));
 });
 
@@ -132,7 +138,7 @@ async function call(client, name, args = {}) {
 test("two real MCP processes share saved memory, auto-register client names and isolate private notes", async () => {
   const [a, b] = await Promise.all([connect("codex-fixture"), connect("opencode-fixture")]);
   try {
-    assert.equal((await a.listTools()).tools.length, 7);
+    assert.equal((await a.listTools()).tools.length, 8);
     const identity = await call(a, "gridmind_get_session_context");
     assert.equal(identity.project_id, projectInfo(repo).id);
     assert.equal(identity.client.name, "codex-fixture");
@@ -153,6 +159,64 @@ test("two real MCP processes share saved memory, auto-register client names and 
     const resource = await b.readResource({ uri: "gridmind://project/context" });
     assert.match(resource.contents[0].text, /SQLite shared memory/);
   } finally { await Promise.all([a.close(), b.close()]); }
+});
+
+test("an agent checkpoint survives reconnect, preserves private scope and retries without duplicates", async () => {
+  const dir = path.join(root, "checkpoint-project");
+  fs.mkdirSync(dir);
+  initialize(dir);
+  const author = await connect("claude-fixture", dir);
+  const checkpoint = {
+    summary: "OAuth callback now validates state",
+    status: "blocked",
+    findings: ["The callback test passes"],
+    decisions: ["Keep the session cookie HTTP-only"],
+    files: ["src/auth/callback.ts"],
+    commits: ["abc1234"],
+    blockers: ["Staging redirect URL missing"],
+    next_steps: ["Register the staging URL"],
+  };
+  let saved;
+  try {
+    assert.match(author.getInstructions(), /gridmind_checkpoint/);
+    const tool = (await author.listTools()).tools.find(({ name }) => name === "gridmind_checkpoint");
+    assert.equal(tool.annotations.idempotentHint, true);
+    for (const args of [{}, { summary: " " }, { summary: "Invalid", findings: [23] },
+      { summary: "Invalid", status: "unknown" }, { summary: "Invalid", scope: "task" },
+      { summary: "Invalid", sessionId: "other-client" }, { summary: "Invalid", origin: "automatic" }]) {
+      const response = await author.callTool({ name: tool.name, arguments: args });
+      assert.equal(response.isError, true, JSON.stringify(args));
+    }
+    assert.equal((await call(author, "gridmind_get_context")).totalCandidates, 0);
+    saved = await call(author, tool.name, checkpoint);
+    assert.ok(saved.id);
+    assert.equal(saved.scope, "project_shared");
+    assert.equal(saved.captured, true);
+    assert.equal(saved.pending, 0);
+    const retry = await call(author, tool.name, checkpoint);
+    assert.equal(retry.id, saved.id);
+    await call(author, tool.name, {
+      summary: "Connection-specific note", scope: "agent_private", decisions: ["Private choice"],
+    });
+    const own = await call(author, "gridmind_get_context");
+    assert.match(own.contextBrief, /Connection-specific note/);
+    assert.equal(own.totalCandidates, 2);
+  } finally { await author.close(); }
+
+  const reader = await connect("codex-fixture", dir);
+  try {
+    const context = await call(reader, "gridmind_get_context");
+    assert.equal(context.totalCandidates, 1);
+    assert.equal(context.memories[0].id, saved.id);
+    assert.equal(context.decisions.length, 0, "a checkpoint never publishes a separate project decision");
+    assert.doesNotMatch(JSON.stringify(context), /Connection-specific note|Private choice/);
+    for (const entry of [checkpoint.summary, ...checkpoint.findings, ...checkpoint.decisions, ...checkpoint.files,
+      ...checkpoint.commits, ...checkpoint.blockers, ...checkpoint.next_steps]) {
+      assert.ok(context.contextBrief.includes(entry), entry);
+    }
+    const found = await call(reader, "gridmind_search_memory", { query: "redirect" });
+    assert.deepEqual(found.memories.map(m => m.id), [saved.id]);
+  } finally { await reader.close(); }
 });
 
 test("new clients see persistent project memory after restart; another folder cannot see it", async () => {

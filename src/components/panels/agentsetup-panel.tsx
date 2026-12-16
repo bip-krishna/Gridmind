@@ -1,9 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, CardHeader, Dot, Field, Input, Select, Spinner } from "@/components/ui";
+import { useEffect, useMemo, useState } from "react";
+import { Badge, Button, Card, CardHeader, Confirmation, Dot, Field, Input, Select, Spinner } from "@/components/ui";
 import dynamic from "next/dynamic";
 import { MiniChain } from "@/components/topology";
+import {
+  AGENT_PERMISSIONS, CONTEXT_LABELS, CONTEXT_LEVELS, PERMISSION_LABELS, defaultPolicy, permissionAvailable, profileLabel,
+  type AgentPolicy, type ContextLevel,
+} from "@/lib/agent-policy";
 
 const TeamGraph = dynamic(
   () => import("@/components/topology").then((m) => m.TeamGraph),
@@ -28,6 +32,9 @@ type SetupAgent = {
 };
 
 type Adapters = Record<string, { available: boolean; label: string }>;
+type Subagent = SetupAgent & { policy: AgentPolicy };
+type Orchestration = { master: SetupAgent | null; subagents: Subagent[] };
+type Editor = "new" | Subagent;
 
 export function AgentSetupPanel({
   projectId,
@@ -38,46 +45,50 @@ export function AgentSetupPanel({
   refreshKey: number;
   onOpenSession?: (sessionId: string) => void;
 }) {
-  const [orchestration, setOrchestration] = useState<{ master: SetupAgent | null; subagents: SetupAgent[] } | null>(null);
+  const [orchestration, setOrchestration] = useState<Orchestration | null>(null);
   const [adapters, setAdapters] = useState<Adapters>({});
-  const [sessions, setSessions] = useState<Array<{ id: string; agent_type: string; role: string; active: boolean; status: string; started_at: number }>>([]);
+  const [sessions, setSessions] = useState<Array<{ id: string; agent_config_id: string | null; agent_type: string; role: string; active: boolean; status: string; started_at: number }>>([]);
   const [tasks, setTasks] = useState<Array<{ id: string; title: string; status: string; assigned_agent: string | null }>>([]);
   const [branch, setBranch] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [error, setError] = useState<{ section: "master" | "subagent"; message: string } | null>(null);
 
   // master form
-  const [masterType, setMasterType] = useState<string>("opencode");
+  const [selectedMaster, setSelectedMaster] = useState<string | null>(null);
   const [masterName, setMasterName] = useState<string>("");
 
-  // add-subagent form
-  const [subType, setSubType] = useState<string>("opencode");
-  const [subRole, setSubRole] = useState<string>("worker");
-  const [subName, setSubName] = useState<string>("");
-  const [showAddForm, setShowAddForm] = useState(false);
-
-  async function loadSetup() {
-    const res = await fetch(`/api/projects/${projectId}/agentsetup`);
-    const data = await res.json();
-    setOrchestration(data.orchestration ?? { master: null, subagents: [] });
-    setAdapters(data.adapters ?? {});
-  }
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const setupUrl = `/api/projects/${projectId}/agentsetup`;
 
   async function loadContext() {
     const [a, t, g] = await Promise.all([
-      fetch(`/api/projects/${projectId}/agents`).then((r) => r.json()).catch(() => ({})),
+      fetch(`/api/projects/${projectId}/agents?summary=1`).then((r) => r.json()).catch(() => ({})),
       fetch(`/api/projects/${projectId}/tasks`).then((r) => r.json()).catch(() => ({})),
       fetch(`/api/projects/${projectId}/git`).then((r) => r.json()).catch(() => ({})),
     ]);
     setSessions((a as { sessions?: typeof sessions }).sessions ?? []);
     setTasks((t as { tasks?: typeof tasks }).tasks ?? []);
-    setBranch((g as { info?: { branch?: string | null } }).info?.branch ?? null);
+    setBranch((g as { current?: string }).current || null);
   }
 
   useEffect(() => {
-    loadSetup();
+    let ignore = false;
+    fetch(setupUrl).then(async (res) => {
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (ignore) return;
+      setOrchestration(data.orchestration);
+      setAdapters(data.adapters);
+      setLoadError(false);
+    }).catch(() => {
+      if (!ignore) setLoadError(true);
+    });
     loadContext();
+    return () => { ignore = true; };
   }, [projectId, refreshKey]);
 
   const cards = useMemo<AgentCardInfo[]>(
@@ -92,64 +103,57 @@ export function AgentSetupPanel({
     [orchestration, sessions, tasks, branch, adapters]
   );
 
-  async function setMaster() {
+  function openEditor(next: Editor | null) {
+    setEditor(next);
+    setRemoving(null);
+    setError(null);
+    setNotice(null);
+  }
+
+  async function saveTeam(
+    method: "POST" | "PATCH" | "DELETE",
+    body: { agentId?: string; role?: string; name?: string; agent_type?: string; policy?: AgentPolicy }
+  ) {
+    const isMaster = body.role === "master";
     setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
-      await fetch(`/api/projects/${projectId}/agentsetup`, {
-        method: "POST",
+      const res = await fetch(method === "DELETE" ? `${setupUrl}?agentId=${body.agentId}` : setupUrl, {
+        method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_type: masterType, role: "master", name: masterName.trim() }),
+        body: method === "DELETE" ? undefined : JSON.stringify(body),
       });
-      setNotice(`Master set to ${adapters[masterType]?.label ?? masterType}.`);
-      await loadSetup();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addSubagent() {
-    setBusy(true);
-    try {
-      await fetch(`/api/projects/${projectId}/agentsetup`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_type: subType, role: subRole, name: subName.trim() }),
-      });
-      setSubName("");
-      setShowAddForm(false);
-      await loadSetup();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function renameAgent(id: string, name: string) {
-    await fetch(`/api/projects/${projectId}/agentsetup`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ agentId: id, name }),
-    });
-    await loadSetup();
-  }
-
-  async function removeAgent(id: string) {
-    setBusy(true);
-    try {
-      await fetch(`/api/projects/${projectId}/agentsetup?agentId=${id}`, { method: "DELETE" });
-      await loadSetup();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.orchestration) {
+        setError({ section: isMaster ? "master" : "subagent", message: data.error || "Could not save changes. Try again." });
+        return;
+      }
+      setOrchestration(data.orchestration);
+      if (isMaster) {
+        setMasterName("");
+        setNotice(`Master set to ${data.agent.name}.`);
+      } else {
+        openEditor(null);
+      }
+    } catch {
+      setError({ section: isMaster ? "master" : "subagent", message: "Could not reach Gridmind. Check the server and try again." });
     } finally {
       setBusy(false);
     }
   }
 
   const master = orchestration?.master ?? null;
+  const masterType = selectedMaster ?? master?.agent_type ?? Object.keys(adapters).find((key) => adapters[key].available) ?? "opencode";
   const masterCard = cards.find((c) => c.role === "master") ?? null;
+  const teamReady = cards.every((c) => c.connected);
   const subCards = cards.filter((c) => c.role !== "master");
 
   const autoTasks = tasks.filter((t) => t.assigned_agent === "auto" || t.assigned_agent === "master");
 
   return (
     <div className="flex flex-col gap-4">
+      {loadError && <p role="alert" className="text-xs text-red">Could not refresh the team. Check the Gridmind server.</p>}
       {notice && (
         <div className="flex items-center justify-between rounded-lg border border-green/25 bg-green-soft px-3 py-2 text-[11px] text-green">
           <span>{notice}</span>
@@ -159,19 +163,19 @@ export function AgentSetupPanel({
         </div>
       )}
 
-      {!master && (
+      {orchestration && !master && (
         <div className="flex flex-col gap-3 rounded-xl border border-amber/25 bg-amber-soft px-4 py-3.5 md:flex-row md:items-center md:justify-between">
           <div>
             <div className="flex items-center gap-2 text-[13px] font-semibold text-amber">
               <span aria-hidden>⚠</span> No Master Agent configured
             </div>
             <p className="mt-0.5 text-[11px] text-fg-muted">
-              Select a Master Agent to enable orchestration. Subagents coordinate through it.
+              Choose a master to coordinate work, or run a subagent directly from Agents.
             </p>
           </div>
           <a
             href="#master-config"
-            className="inline-flex h-7.5 items-center rounded-md bg-amber px-3 text-xs font-semibold text-[#14100a] hover:bg-amber/90 transition-colors cursor-pointer"
+            className="inline-flex h-7.5 items-center rounded-md bg-accent px-3 text-xs font-semibold text-accent-on hover:opacity-95 transition-opacity cursor-pointer"
           >
             Configure Master
           </a>
@@ -187,7 +191,7 @@ export function AgentSetupPanel({
               : "No orchestration configured"
           }
           right={
-            master ? <Badge tone="green">{cards.every((c) => c.connected) ? "team ready" : "some agents offline"}</Badge> : <Badge tone="amber">no master</Badge>
+            master ? <Badge tone={teamReady ? "green" : "amber"}>{teamReady ? "team ready" : "some agents offline"}</Badge> : <Badge tone="amber">no master</Badge>
           }
         />
         <div className="p-4">
@@ -195,17 +199,17 @@ export function AgentSetupPanel({
             cards={cards}
             height={master ? 380 : 160}
             onSelect={(c) => c.sessionId && onOpenSession?.(c.sessionId)}
-            emptyHint="Add a master agent and subagents below to build your engineering team."
+            emptyHint="Add a worker or reviewer in Subagents below."
           />
         </div>
       </Card>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div id="master-config" className="contents">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div id="master-config" className="min-w-0">
         <Card>
           <CardHeader
             title="Master / Orchestrator"
-            subtitle="Coordinates tasks, reads context, assigns work, reviews output."
+            subtitle="Plans work across the team."
             right={master ? <Badge tone="accent">{master.agent_type}</Badge> : <Badge tone="amber">not set</Badge>}
           />
           <div className="flex flex-col gap-4 p-4">
@@ -230,14 +234,16 @@ export function AgentSetupPanel({
             )}
 
             <div className="flex flex-col gap-2">
-              <Field label="Available agents">
+              <fieldset>
+                <legend className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-fg-dim">Available agents</legend>
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(adapters).map(([k, v]) => (
                     <button
                       key={k}
-                      onClick={() => setMasterType(k)}
+                      onClick={() => setSelectedMaster(k)}
+                      aria-pressed={masterType === k}
                       className={cn(
-                        "flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
+                        "flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
                         masterType === k
                           ? "border-accent bg-accent-soft text-fg"
                           : "border-border-strong bg-bg text-fg-muted hover:border-fg-dim"
@@ -249,15 +255,20 @@ export function AgentSetupPanel({
                     </button>
                   ))}
                 </div>
-              </Field>
+              </fieldset>
               <Field label="Display name">
                 <Input
                   value={masterName}
+                  maxLength={100}
                   onChange={(e) => setMasterName(e.target.value)}
                   placeholder={master ? `${master.name} (keeps current)` : "e.g. Lead Orchestrator"}
                 />
               </Field>
-              <Button onClick={setMaster} disabled={busy}>
+              {error?.section === "master" && <p role="alert" className="text-xs text-red">{error.message}</p>}
+              <Button
+                onClick={() => saveTeam("POST", { agent_type: masterType, role: "master", name: masterName.trim() })}
+                disabled={busy || !orchestration}
+              >
                 {busy ? <Spinner /> : null}
                 {master ? "Replace master agent" : "Set as master"}
               </Button>
@@ -268,61 +279,71 @@ export function AgentSetupPanel({
 
         <Card>
           <CardHeader
-            title="Subagents"
-            subtitle="Workers implement; reviewers verify changes and report issues."
-            right={
-              <Button size="xs" variant="outline" onClick={() => setShowAddForm((v) => !v)}>
-                {showAddForm ? "Close" : "+ Add Subagent"}
+            title={editor ? (editor === "new" ? "New subagent" : "Edit subagent") : "Subagents"}
+            subtitle={editor ? "Settings apply to future runs." : "Run a saved profile from Agents."}
+            right={!editor && (
+              <Button variant="outline" disabled={busy || !orchestration} onClick={() => openEditor("new")}>
+                + Add subagent
               </Button>
-            }
+            )}
           />
           <div className="flex flex-col gap-2 p-3">
-            {orchestration &&
-              (orchestration.subagents.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border-strong px-4 py-8 text-center">
-                  <div className="text-[12px] font-medium text-fg-muted">No subagents yet</div>
-                  <p className="mt-0.5 text-[11px] text-fg-dim">Add a worker or reviewer to build the team below the master.</p>
-                </div>
-              ) : (
-                orchestration.subagents.map((a) => (
-                  <SubagentRow
-                    key={a.id}
-                    agent={a}
-                    card={subCards.find((c) => c.id === a.id) ?? null}
-                    onRename={(name) => renameAgent(a.id, name)}
-                    onRemove={() => removeAgent(a.id)}
-                  />
-                ))
-              ))}
-
-            {showAddForm && (
-              <div className="mt-1 flex flex-col gap-3 rounded-lg border border-border bg-bg-subtle p-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <Field label="Agent">
-                    <Select value={subType} onChange={(e) => setSubType(e.target.value)}>
-                      {Object.entries(adapters).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v.label}
-                          {v.available ? "" : " (not installed)"}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <Field label="Role">
-                    <Select value={subRole} onChange={(e) => setSubRole(e.target.value)}>
-                      <option value="worker">worker</option>
-                      <option value="reviewer">reviewer</option>
-                    </Select>
-                  </Field>
-                  <Field label="Name (optional)">
-                    <Input value={subName} onChange={(e) => setSubName(e.target.value)} placeholder={`${AGENT_ROLE_LABEL[subRole as AgentRole]}`} />
-                  </Field>
-                </div>
-                <Button onClick={addSubagent} disabled={busy}>
-                  {busy ? <Spinner /> : null}
-                  Add subagent
-                </Button>
-              </div>
+            {editor ? (
+              <SubagentEditor
+                editor={editor}
+                adapters={adapters}
+                busy={busy}
+                error={error?.section === "subagent" ? error.message : null}
+                onCancel={() => openEditor(null)}
+                onSave={(draft) => saveTeam(editor === "new" ? "POST" : "PATCH", {
+                  agentId: editor === "new" ? undefined : editor.id,
+                  ...draft,
+                })}
+              />
+            ) : (
+              <>
+                {error?.section === "subagent" && <p role="alert" className="text-xs text-red">{error.message}</p>}
+                {orchestration?.subagents.length === 0 && (
+                  <div className="rounded-lg border border-dashed border-border-strong px-4 py-8 text-center">
+                    <div className="text-xs font-medium text-fg-muted">No subagents yet</div>
+                    <p className="mt-1 text-[11px] text-fg-dim">Add a worker or reviewer and choose what it can see and do in Gridmind.</p>
+                  </div>
+                )}
+                {orchestration?.subagents.map((agent) => {
+                  const card = subCards.find((c) => c.id === agent.id);
+                  const label = profileLabel(agent, orchestration.subagents);
+                  const { context_level, permissions } = agent.policy;
+                  return (
+                    <div key={agent.id} className="rounded-lg border border-border px-3 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <Dot tone={card?.statusTone} pulse={card?.working} />
+                        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-fg" title={label}>{label}</span>
+                        <Button size="xs" variant="outline" aria-label={`Edit ${label}`} disabled={busy} onClick={() => openEditor(agent)}>Edit</Button>
+                        <Button size="xs" variant="ghost" aria-label={`Remove ${label}`} disabled={busy} onClick={() => { setRemoving(agent.id); setError(null); }}>Remove</Button>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-fg-dim">
+                        <Badge>{AGENT_ROLE_LABEL[agent.role]}</Badge>
+                        <span>{adapters[agent.agent_type]?.label ?? agent.agent_type}</span>
+                        <span>{card?.statusLabel}</span>
+                        {card?.taskTitle && <span className="truncate">· {card.taskTitle}</span>}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-relaxed text-fg-muted">
+                        <span className="font-medium text-accent">{CONTEXT_LABELS[context_level]}</span>
+                        {" · "}{permissions.length ? permissions.map((key) => PERMISSION_LABELS[key]).join(" · ") : "No extra API permissions"}
+                      </p>
+                      {removing === agent.id && (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-fg">
+                          Remove this profile and clear its task assignments?
+                          {busy ? <Spinner /> : <Confirmation
+                            onConfirm={() => saveTeam("DELETE", { agentId: agent.id })}
+                            onCancel={() => openEditor(null)}
+                          />}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
             )}
           </div>
         </Card>
@@ -330,16 +351,16 @@ export function AgentSetupPanel({
 
       <Card>
         <CardHeader
-          title="Auto-assignment flow"
-          subtitle="Tasks marked “Auto / Master” route through the configured master, which dispatches them to the team."
-          right={autoTasks.length > 0 ? <Badge tone="accent">{autoTasks.length} queued</Badge> : undefined}
+          title="Master assignments"
+          subtitle="Select a task in Agents when starting a run."
+          right={autoTasks.length > 0 ? <Badge tone="accent">{autoTasks.length} assigned</Badge> : undefined}
         />
         <div className="grid grid-cols-1 gap-4 p-4 md:grid-cols-2">
           {autoTasks.length === 0 ? (
             <div className="text-[11px] leading-relaxed text-fg-dim">
               No auto-assigned tasks yet. On the{" "}
               <span className="text-fg-muted">Tasks</span> tab, assign a task to <span className="text-fg-muted">Auto / Master</span>{" "}
-              and it will appear here with its dispatch path.
+              to see it here alongside the team.
             </div>
           ) : (
             autoTasks.map((t) => (
@@ -354,73 +375,145 @@ export function AgentSetupPanel({
   );
 }
 
-function SubagentRow({
-  agent,
-  card,
-  onRename,
-  onRemove,
+const CONTEXT_HINTS: Record<ContextLevel, string> = {
+  prompt: "Only your prompt. Gridmind withholds task details, memory, handoffs and project context.",
+  task: "The linked task, its handoffs and memory, plus this session’s private memory. Link a task when launching for task details.",
+  project: "Adds shared project memory, project context and decisions to the assigned task and session context.",
+};
+
+function SubagentEditor({
+  editor, adapters, busy, error, onCancel, onSave,
 }: {
-  agent: SetupAgent;
-  card: AgentCardInfo | null;
-  onRename: (name: string) => void;
-  onRemove: () => void;
+  editor: Editor;
+  adapters: Adapters;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onSave: (draft: Omit<Subagent, "id">) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(agent.name);
-  const [name, setName] = useState(agent.name);
+  const existing = editor === "new" ? null : editor;
+  const [name, setName] = useState(existing?.name ?? "");
+  const [agentType, setAgentType] = useState(
+    existing?.agent_type ?? Object.keys(adapters).find((key) => adapters[key].available) ?? "opencode"
+  );
+  const [role, setRole] = useState<AgentRole>(existing?.role ?? "worker");
+  const [customPolicy, setCustomPolicy] = useState<AgentPolicy | null>(existing?.policy ?? null);
+  const policy = customPolicy ?? defaultPolicy(role);
+  const { context_level: level, permissions } = policy;
 
-  useEffect(() => {
-    setName(agent.name);
-    setDraft(agent.name);
-  }, [agent.name]);
-
-  const commit = useCallback(() => {
-    const next = draft.trim();
-    if (next && next !== name) onRename(next);
-    setEditing(false);
-  }, [draft, name, onRename]);
+  function changeContext(next: ContextLevel) {
+    setCustomPolicy({
+      context_level: next,
+      permissions: permissions.filter((key) => permissionAvailable(next, key)),
+    });
+  }
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-border bg-bg px-3 py-2.5 transition-colors hover:border-border-strong">
-      <Dot tone={card?.statusTone ?? "dim"} pulse={card?.working} />
-      <div className="min-w-0 flex-1">
-        {editing ? (
-          <Input
-            value={draft}
-            autoFocus
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commit();
-              if (e.key === "Escape") setEditing(false);
-            }}
-            className="h-6 text-[11px]"
-          />
-        ) : (
-          <button
-            onClick={() => setEditing(true)}
-            className="block max-w-full truncate text-left text-[12px] font-medium text-fg transition-colors hover:text-accent cursor-pointer"
-            title="Rename"
-          >
-            {agent.name}
-          </button>
-        )}
-        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-fg-dim">
-          <Badge tone={agent.role === "reviewer" ? "accent" : agentTone(agent.agent_type)}>{AGENT_ROLE_LABEL[agent.role]}</Badge>
-          <span className="font-mono normal-case">{agent.agent_type}</span>
-          <span>{card?.connected ? "connected" : "disconnected"}</span>
-          {card?.taskTitle && <span className="truncate">· {card.taskTitle}</span>}
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave({ name: name.trim(), agent_type: agentType, role, policy });
+      }}
+    >
+      <fieldset disabled={busy} className="@container flex min-w-0 flex-col gap-4">
+        <div className="grid grid-cols-2 gap-3 @lg:grid-cols-[1.3fr_1fr_1fr]">
+          <Field label={existing ? "Name" : "Name (optional)"} className="col-span-2 min-w-0 @lg:col-span-1">
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={100}
+              required={!!existing}
+              placeholder={adapters[agentType]?.label ?? agentType}
+              autoFocus
+            />
+          </Field>
+          <Field label="Agent" className="min-w-0">
+            <Select value={agentType} onChange={(e) => setAgentType(e.target.value)}>
+              {Object.entries(adapters).map(([key, adapter]) => (
+                <option key={key} value={key}>{adapter.label}{adapter.available ? "" : " (not installed)"}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Role" className="min-w-0">
+            <Select value={role} onChange={(e) => setRole(e.target.value as AgentRole)}>
+              <option value="worker">Worker</option>
+              <option value="reviewer">Reviewer</option>
+            </Select>
+          </Field>
         </div>
-      </div>
-      <button
-        onClick={onRemove}
-        className="rounded p-1 text-fg-dim transition-colors hover:bg-red/10 hover:text-red cursor-pointer"
-        title={`Remove ${agent.name}`}
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6" />
-        </svg>
-      </button>
-    </div>
+
+        <fieldset aria-describedby="agent-context-hint">
+          <legend className="mb-2 text-xs font-medium text-fg">Context level</legend>
+          <div className="grid gap-1.5 @sm:grid-cols-3">
+            {CONTEXT_LEVELS.map((key) => (
+              <label key={key} className={cn(
+                "flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-2 text-[11px] font-medium transition-colors",
+                level === key ? "border-accent bg-accent-soft text-accent" : "text-fg-muted hover:border-border-strong"
+              )}>
+                <input
+                  type="radio"
+                  name="context_level"
+                  value={key}
+                  checked={level === key}
+                  onChange={() => changeContext(key)}
+                  className="accent-accent"
+                />
+                {CONTEXT_LABELS[key]}
+              </label>
+            ))}
+          </div>
+          <p id="agent-context-hint" className="mt-1.5 text-[11px] leading-relaxed text-fg-muted">{CONTEXT_HINTS[level]}</p>
+        </fieldset>
+
+        <fieldset className="border-t border-border pt-3">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+            <h4 id="agent-permissions" className="text-xs font-medium text-fg">Gridmind API permissions</h4>
+            <Button type="button" variant="ghost" size="xs" onClick={() => setCustomPolicy(null)}>Reset to {role} defaults</Button>
+          </div>
+          <div role="group" aria-labelledby="agent-permissions" className="grid gap-x-3 @sm:grid-cols-2 @sm:grid-flow-col @sm:grid-rows-5">
+            {AGENT_PERMISSIONS.map((key) => {
+              const allowed = permissionAvailable(level, key);
+              return (
+                <label
+                  key={key}
+                  className={cn(
+                    "flex items-center gap-2 rounded py-1.5 text-[11px]",
+                    allowed ? "cursor-pointer text-fg hover:text-accent" : "cursor-not-allowed text-fg-dim"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!allowed}
+                    checked={permissions.includes(key)}
+                    onChange={(event) => setCustomPolicy({
+                      context_level: level,
+                      permissions: event.target.checked ? [...permissions, key] : permissions.filter((item) => item !== key),
+                    })}
+                    className="size-3.5 shrink-0 accent-accent"
+                  />
+                  {PERMISSION_LABELS[key]}
+                </label>
+              );
+            })}
+          </div>
+          {level !== "project" && (
+            <p className="mt-1 text-[11px] text-fg-dim">Disabled actions require more context. Reducing context clears incompatible permissions.</p>
+          )}
+        </fieldset>
+
+        <p className="rounded-md bg-bg-subtle px-3 py-2.5 text-[11px] leading-relaxed text-fg-muted">
+          Every subagent can report progress and results. These controls apply to the Gridmind agent API. The CLI keeps your local account’s file and shell access.
+        </p>
+        {error && <p role="alert" className="text-xs text-red">{error}</p>}
+        {name.length > 100 && <p role="alert" className="text-xs text-red">Shorten the name to 100 characters or fewer.</p>}
+        <div className="flex items-center justify-end gap-2">
+          <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+          <Button type="submit" disabled={busy || (!!existing && !name.trim()) || name.length > 100}>
+            {busy && <Spinner />}
+            {existing ? "Save changes" : "Add subagent"}
+          </Button>
+        </div>
+      </fieldset>
+    </form>
   );
 }

@@ -115,9 +115,10 @@ test("real GUI HTTP and stdio MCP clients share saved records and isolate privat
   const [a, b, local] = await Promise.all([connect(server, "claude-gui-fixture"), connect(server, "cursor-gui-fixture"), stdio("codex-stdio-fixture")]);
   try {
     const tools = (await a.client.listTools()).tools;
-    assert.equal(tools.length, 7);
+    assert.equal(tools.length, 8);
     assert.equal(tools.find((t) => t.name === "gridmind_get_context").annotations.readOnlyHint, true);
     assert.equal(tools.find((t) => t.name === "gridmind_record_memory").annotations.readOnlyHint, false);
+    assert.equal(tools.find((t) => t.name === "gridmind_checkpoint").annotations.readOnlyHint, false);
     assert.equal(tools.find((t) => t.name === "gridmind_set_context").annotations.destructiveHint, true);
     const identity = await call(a.client, "gridmind_get_session_context");
     assert.equal(identity.mode, "local-http-project-memory");
@@ -126,15 +127,20 @@ test("real GUI HTTP and stdio MCP clients share saved records and isolate privat
     assert.match((await call(a.client, "gridmind_get_context")).contextBrief, /durable stdio finding/);
     await call(a.client, "gridmind_record_memory", { content: "HTTP durable shared finding", category: "constraint" });
     await call(a.client, "gridmind_record_memory", { content: "Only the first HTTP client sees this note", scope: "agent_private" });
+    await call(a.client, "gridmind_checkpoint", { summary: "HTTP milestone", next_steps: ["Verify the desktop workflow"] });
+    await call(a.client, "gridmind_checkpoint", { summary: "Private HTTP milestone", scope: "agent_private" });
     await call(a.client, "gridmind_set_context", { key: "mcp_transport", value: "Shared SQLite across HTTP and stdio" });
     await call(a.client, "gridmind_record_decision", { title: "Use project memory", body: "Keep saved engineering context available across GUI agents" });
     const first = await call(a.client, "gridmind_get_context");
     assert.match(first.contextBrief, /Only the first HTTP client/);
+    assert.match(first.contextBrief, /Private HTTP milestone/);
     const second = await call(b.client, "gridmind_get_context");
     assert.match(second.contextBrief, /HTTP durable shared finding/);
     assert.match(second.contextBrief, /Shared SQLite across HTTP and stdio/);
     assert.ok(!second.contextBrief.includes("Only the first HTTP client"));
-    assert.ok(!(await call(local.client, "gridmind_get_context")).contextBrief.includes("Only the first HTTP client"));
+    const stdioContext = await call(local.client, "gridmind_get_context");
+    assert.match(stdioContext.contextBrief, /Verify the desktop workflow/);
+    assert.doesNotMatch(JSON.stringify(stdioContext), /Only the first HTTP client|Private HTTP milestone/);
     const resource = await b.client.readResource({ uri: "gridmind://project/context" });
     assert.match(resource.contents[0].text, /HTTP durable shared finding/);
     const invalid = await a.client.callTool({ name: "gridmind_record_memory", arguments: { content: "", scope: "agent_private" } });
@@ -155,6 +161,9 @@ test("HTTP reconnects after restart with persisted shared memory and read-only c
     assert.match((await call(connection.client, "gridmind_get_context")).contextBrief, /HTTP durable shared finding/);
     const write = await connection.client.callTool({ name: "gridmind_record_memory", arguments: { content: "Read-only clients cannot save this" } });
     assert.equal(write.isError, true);
+    const checkpoint = await connection.client.callTool({ name: "gridmind_checkpoint", arguments: { summary: "Read-only" } });
+    assert.equal(checkpoint.isError, true);
+    assert.doesNotMatch(connection.client.getInstructions(), /gridmind_checkpoint/);
     const list = await call(connection.client, "gridmind_list_connections");
     assert.ok(list.some((row) => row.client === "claude-gui-fixture" && row.status === "disconnected"));
   } finally { await connection.close(); await server.close(); }
@@ -188,6 +197,11 @@ test("shared-only stdio used by tunnel profiles rejects private memory scopes", 
     assert.equal(identity.shared_only, true);
     const write = await connection.client.callTool({ name: "gridmind_record_memory", arguments: { content: "Tunnel must reject this private note", scope: "agent_private" } });
     assert.equal(write.isError, true);
+    const checkpoint = await connection.client.callTool({ name: "gridmind_checkpoint", arguments: { summary: "Private tunnel checkpoint", scope: "agent_private" } });
+    assert.equal(checkpoint.isError, true);
+    const shared = await call(connection.client, "gridmind_checkpoint", { summary: "Shared tunnel checkpoint", status: "done" });
+    assert.equal(shared.scope, "project_shared");
+    assert.equal(shared.captured, true);
     const read = await connection.client.callTool({ name: "gridmind_search_memory", arguments: { category: "agent_private" } });
     assert.equal(read.isError, true);
     await call(connection.client, "gridmind_record_memory", { content: "Verified shared-only tunnel finding" });

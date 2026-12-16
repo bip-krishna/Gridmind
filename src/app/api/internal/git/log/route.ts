@@ -8,7 +8,7 @@ const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 
 async function handleLog(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "git.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   let requestedTaskId: string | undefined;

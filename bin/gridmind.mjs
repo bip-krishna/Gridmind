@@ -3,6 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { initialize, doctor } from "../cli/setup.mjs";
+import { onboard, setupHelp } from "../cli/onboarding.mjs";
 import { projectInfo } from "../cli/project.mjs";
 import { guiStatus, configureClaudeDesktop, prepareDesktopPlugin } from "../cli/gui.mjs";
 import { tunnelPlan, runTunnel } from "../cli/tunnel.mjs";
@@ -16,8 +17,9 @@ function option(argv, name) {
 
 export async function main(argv = process.argv.slice(2)) {
   const command = argv[0] || "help";
+  if (command === "setup" || command === "dashboard") return onboard(command, argv.slice(1));
   const directory = option(argv, "--project") || process.cwd();
-  if (command === "init") return console.log(JSON.stringify(initialize(directory, argv.includes("--dry-run")), null, 2));
+  if (command === "init") return console.log(JSON.stringify(initialize(directory, argv.includes("--dry-run"), option(argv, "--clients")?.split(",").map(name => name.trim())), null, 2));
   if (command === "doctor") return console.log(JSON.stringify(doctor(directory), null, 2));
   if (command === "gui") {
     const client = argv[1]?.startsWith("--") ? undefined : argv[1];
@@ -55,7 +57,7 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   if (command !== "help" && command !== "--help") throw new Error(`Unknown command: ${command}`);
-  console.log("Gridmind project memory\n\n  gridmind init [--project <folder>] [--dry-run]\n  gridmind doctor [--project <folder>]\n  gridmind gui [claude-desktop|chatgpt-desktop] [--dry-run]\n  gridmind mcp [--project <folder>] [--read-only] [--shared-only]\n  gridmind serve [--project <folder>] [--port 47831] [--write]\n  gridmind tunnel --tunnel-id <id> [--project <folder>] [--write] [--dry-run]\n  gridmind connections [--project <folder>]\n\nEvery command accepts --project <folder>. Local stdio needs no account or API token.\nChatGPT desktop local computer sessions share Codex MCP configuration; web uses a private tunnel.\nGUI setup prepares settings or a plugin; only a successful MCP call verifies connection.");
+  console.log("Gridmind\n\n" + setupHelp + "\n\n  gridmind init [--project <folder>] [--clients <list>] [--dry-run]\n  gridmind doctor [--project <folder>]\n  gridmind gui [claude-desktop|chatgpt-desktop] [--dry-run]\n  gridmind mcp [--project <folder>] [--read-only] [--shared-only]\n  gridmind serve [--project <folder>] [--port 47831] [--write]\n  gridmind tunnel --tunnel-id <id> [--project <folder>] [--write] [--dry-run]\n  gridmind connections [--project <folder>]\n\nEvery command accepts --project <folder>. Local stdio needs no account or API token.\nChatGPT desktop local computer sessions share Codex MCP configuration; web uses a private tunnel.\nGUI setup prepares settings or a plugin; only a successful MCP call verifies connection.");
 }
 
 if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {

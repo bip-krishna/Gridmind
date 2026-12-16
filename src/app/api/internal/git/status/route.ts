@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 const MAX_STATUS_FILES = 100;
 
 async function handleStatus(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "git.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   let requestedTaskId: string | undefined;

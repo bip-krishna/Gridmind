@@ -73,16 +73,42 @@ export function useProjectPoll(projectId: string, intervalMs = 9000): {
   const [refreshKey, setRefreshKey] = useState(0);
   const bump = useCallback(() => setRefreshKey((k) => k + 1), []);
 
+  // Starting a task publishes several related events. Refresh once per burst,
+  // including on reconnect when the stream sends its recent history.
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { connected } = useSSE(projectId, (e) => {
-    if (REFRESH_TYPES.has(e.type)) bump();
+    if (!REFRESH_TYPES.has(e.type) || refreshTimer.current !== null) return;
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null;
+      bump();
+    }, 120);
   });
 
   useEffect(() => {
     const t = setInterval(bump, intervalMs);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      if (refreshTimer.current !== null) clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+    };
   }, [bump, intervalMs]);
 
   return { refreshKey, bump, connected };
+}
+
+// Panels on the overview request the same resources in the same render.
+// Share pending GETs for one refresh only. Never cache a completed response.
+const reads = new Map<string, Promise<unknown>>();
+export function readProjectData<T>(url: string, refreshKey: number): Promise<T> {
+  const key = `${refreshKey}:${url}`;
+  const pending = reads.get(key);
+  if (pending) return pending as Promise<T>;
+  const request = fetch(url).then((response) => {
+    if (!response.ok) throw new Error("Could not load project data. Try refreshing.");
+    return response.json() as Promise<T>;
+  }).finally(() => reads.delete(key));
+  reads.set(key, request);
+  return request;
 }
 
 export type FetchState<T> = { data: T | null; error: string | null; loading: boolean };
@@ -93,10 +119,9 @@ export function useFetch<T>(url: string, refreshKey: number): FetchState<T> {
   useEffect(() => {
     let ignore = false;
     setState((s) => ({ ...s, loading: true }));
-    fetch(url)
-      .then((r) => r.json())
+    readProjectData<T>(url, refreshKey)
       .then((data) => {
-        if (!ignore) setState({ data: data as T, error: null, loading: false });
+        if (!ignore) setState({ data, error: null, loading: false });
       })
       .catch((err) => {
         if (!ignore) setState({ data: null, error: String(err), loading: false });

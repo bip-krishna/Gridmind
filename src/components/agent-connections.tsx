@@ -12,9 +12,16 @@ type ClientId = "chatgpt-desktop" | "claude-desktop" | "editors" | "chatgpt-web"
 const clients: { id: ClientId; name: string }[] = [
   { id: "chatgpt-desktop", name: "ChatGPT & Codex desktop" },
   { id: "claude-desktop", name: "Claude Desktop" },
-  { id: "editors", name: "Cursor & VS Code" },
+  { id: "editors", name: "Editors & coding CLIs" },
   { id: "chatgpt-web", name: "ChatGPT web" },
   { id: "http", name: "Other MCP apps" },
+];
+const editorOptions = [
+  { clients: "cursor,claude", label: "Cursor and VS Code", files: ".cursor/mcp.json and .mcp.json" },
+  { clients: "cursor", label: "Cursor", files: ".cursor/mcp.json" },
+  { clients: "claude", label: "Claude Code or VS Code with Copilot", files: ".mcp.json" },
+  { clients: "opencode", label: "OpenCode", files: "the project’s OpenCode settings" },
+  { clients: "codex", label: "Codex CLI or IDE", files: ".codex/config.toml" },
 ];
 
 function shellCommand(runtime: Runtime, args: string[]) {
@@ -47,6 +54,7 @@ export function AgentConnections() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
   const [client, setClient] = useState<ClientId>("chatgpt-desktop");
+  const [editor, setEditor] = useState(editorOptions[0]);
   const [tunnelId, setTunnelId] = useState("");
   const [allowWrites, setAllowWrites] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -67,6 +75,7 @@ export function AgentConnections() {
   const project = projects.find((candidate) => candidate.id === projectId);
   const projectArgs = project ? ["--project", project.repo_path] : [];
   const command = (args: string[]) => runtime ? shellCommand(runtime, [...args, ...projectArgs]) : "";
+  const configure = (targets: string) => command(["setup", "--no-dashboard", "--clients", targets]);
   const validTunnelId = /^tunnel_[a-zA-Z0-9_-]{8,100}$/.test(tunnelId);
   const tunnelArgs = ["tunnel", "--tunnel-id", tunnelId, ...(allowWrites ? ["--write"] : [])];
 
@@ -100,8 +109,8 @@ export function AgentConnections() {
               </div>
               <div className="mt-6 space-y-4">
                 {client === "chatgpt-desktop" && <>
-                  <p className="text-sm leading-6 text-fg-muted">Run setup for this folder, then reopen a local computer session in ChatGPT or Codex and accept its MCP trust prompts.</p>
-                  <SetupCommand label="Set up desktop project memory" command={command(["init"])} />
+                  <p className="text-sm leading-6 text-fg-muted">If you already set up Codex for this folder, skip the command. Reopen a local computer session in ChatGPT or Codex and review the MCP trust prompts.</p>
+                  <SetupCommand label="Set up desktop project memory" command={configure("codex")} />
                   <details className="rounded-lg border border-border p-4"><summary className="cursor-pointer text-sm font-medium">Install through the desktop Plugins Directory</summary>
                     <div className="mt-4 space-y-3"><p className="text-sm leading-6 text-fg-muted">Prepare a project-specific plugin, run the marketplace registration command printed by setup, then restart ChatGPT desktop and install Gridmind from that marketplace.</p>
                       <SetupCommand label="Prepare the desktop plugin" command={command(["gui", "chatgpt-desktop"])} />
@@ -115,9 +124,13 @@ export function AgentConnections() {
                   <p className="text-xs leading-5 text-fg-muted">Claude Desktop settings apply across chats. Each project gets a distinct server name so you can select the intended project.</p>
                 </>}
                 {client === "editors" && <>
-                  <p className="text-sm leading-6 text-fg-muted">Run setup, open this folder in Cursor or VS Code with Copilot, then review the project’s MCP settings and trust prompts.</p>
-                  <SetupCommand label="Set up editor project memory" command={command(["init"])} />
-                  <p className="text-xs leading-5 text-fg-muted">Setup writes Cursor’s project configuration and the portable .mcp.json used by the current VS Code Copilot harness.</p>
+                  <Field label="Editor or CLI">
+                    <Select value={editor.clients} onChange={(event) => setEditor(editorOptions.find((item) => item.clients === event.target.value) || editorOptions[0])} className="!h-10 w-full !text-sm">
+                      {editorOptions.map((item) => <option key={item.clients} value={item.clients}>{item.label}</option>)}
+                    </Select>
+                  </Field>
+                  <p className="text-sm leading-6 text-fg-muted">Setup adds Gridmind to {editor.files}. If you already configured this app, skip the command. Reopen the folder in your app and review its MCP trust prompts.</p>
+                  <SetupCommand label="Set up editor project memory" command={configure(editor.clients)} />
                 </>}
                 {client === "chatgpt-web" && <>
                   <p className="text-sm leading-6 text-fg-muted">Create a private MCP tunnel in your OpenAI workspace. Install its supported tunnel-client and provide CONTROL_PLANE_API_KEY through your terminal environment.</p>
@@ -144,7 +157,11 @@ export function AgentConnections() {
                   <details className="mt-3"><summary className="cursor-pointer text-sm text-fg-muted underline underline-offset-4">Check registered connections</summary><div className="mt-3"><SetupCommand label="List recent MCP connections" command={command(["connections"])} /></div></details>
                 </div>
               </div>
-              <p className="mt-6 border-t border-border pt-5 text-xs leading-5 text-fg-muted">These connections use the selected folder’s .gridmind memory store. To view that same store in the dashboard, start it with GRIDMIND_DATA_DIR pointing to the folder’s .gridmind directory. Agent names appear after MCP initialization.</p>
+              <details className="mt-6 border-t border-border pt-5 text-sm text-fg-muted">
+                <summary className="cursor-pointer font-medium text-fg">Missing shared notes in this dashboard?</summary>
+                <p className="my-3 leading-6">Apps save notes in the project’s .gridmind folder. If you added this project to a different dashboard, open its own dashboard to see those notes. Existing records stay in their original database.</p>
+                <SetupCommand label="Open the project dashboard" command={command(["dashboard"])} />
+              </details>
               {runtime && <p className="mt-2 text-xs text-fg-dim">Commands are formatted for {runtime.shell === "powershell" ? "PowerShell" : "your POSIX terminal"} on the machine running Gridmind.</p>}
             </>}
     </div>

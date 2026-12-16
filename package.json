@@ -4,17 +4,23 @@
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
-    "build:mcp": "esbuild src/mcp/cli.ts --bundle --platform=node --format=esm --target=node18 --outfile=dist/mcp/cli.mjs --banner:js='import { createRequire } from \"module\"; const require = createRequire(import.meta.url);'",
+    "build:mcp": "node scripts/build-memory.mjs --dashboard",
     "build": "next build && npm run build:mcp && npm run build:memory",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint",
-    "test": "node tests/run-unit.mjs && npm run build:memory && node --test tests/project-memory.mjs tests/gui-setup.mjs tests/tunnel-setup.mjs tests/project-http.mjs",
+    "test": "node tests/run-unit.mjs && npm run build:memory && node --test tests/project-memory.mjs tests/gui-setup.mjs tests/tunnel-setup.mjs tests/project-http.mjs tests/setup-clients.mjs tests/setup.mjs tests/desktop-projects.mjs",
     "typecheck": "tsc --noEmit",
     "test:integration": "node tests/run-integration.mjs",
     "build:memory": "node scripts/build-memory.mjs",
     "prepare": "npm run build:memory",
     "postinstall": "node scripts/fix-pty-permissions.mjs",
-    "test:project": "node --test tests/project-memory.mjs"
+    "test:project": "node --test tests/project-memory.mjs",
+    "setup": "node scripts/setup.mjs",
+    "package": "npm run build && node scripts/package.mjs",
+    "test:package": "node tests/package-install.mjs",
+    "desktop:mac": "npm run package && node desktop/build.mjs darwin-arm64",
+    "desktop:win": "npm run package && node desktop/build.mjs win32-x64",
+    "test:desktop": "node tests/desktop-app.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
@@ -27,15 +33,14 @@
     "jsonc-parser": "^3.3.1",
     "nanoid": "^5.1.16",
     "next": "15.5.25",
-    "node-pty": "1.1.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "smol-toml": "^1.4.2",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@electron/packager": "20.3.1",
     "@eslint/eslintrc": "^3",
-    "@tailwindcss/oxide-darwin-arm64": "^4.3.3",
     "@tailwindcss/postcss": "^4",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^20",
@@ -44,6 +49,8 @@
     "esbuild": "^0.28.2",
     "eslint": "^9",
     "eslint-config-next": "15.5.25",
+    "playwright-core": "1.66.0",
+    "sharp": "0.34.5",
     "tailwindcss": "^4",
     "typescript": "^5"
   },
@@ -62,9 +69,12 @@
     "src",
     "scripts/build-memory.mjs",
     "scripts/fix-pty-permissions.mjs",
-    "next.config.ts",
+    "next.config.mjs",
     "postcss.config.mjs",
     "tsconfig.json",
     "public"
-  ]
+  ],
+  "optionalDependencies": {
+    "node-pty": "1.1.0"
+  }
 }

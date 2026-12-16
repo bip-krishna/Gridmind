@@ -7,7 +7,7 @@ import { publish } from "@/lib/events";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "decisions.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);

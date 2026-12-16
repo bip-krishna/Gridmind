@@ -1,247 +1,150 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, CardHeader, Dot, Empty, Field, Input, Select, Textarea, Spinner, CopyButton, SplitView, TerminalViewer, SectionLabel } from "@/components/ui";
-import { agentTone, fmtTime, sessionStatusTone, timeAgo } from "@/lib/utils";
-import { cn } from "@/lib/utils";
+import { Badge, Button, Card, CardHeader, Dot, Empty, CopyButton, SplitView, TerminalViewer, SectionLabel } from "@/components/ui";
+import { agentTone, cn, fmtTime, sessionStatusTone, timeAgo } from "@/lib/utils";
+import { useFetch } from "@/lib/hooks";
+import type { Session as StoredSession } from "@/lib/db";
+import { AccessSummary, AgentLaunch } from "./agent-launch";
 
-type Session = {
-  id: string;
-  agent_type: string;
-  role: string;
-  title: string;
-  prompt: string;
-  status: string;
-  current_step: string;
-  output: string;
-  exit_code: number | null;
+type Session = Pick<StoredSession, "id" | "agent_name" | "agent_type" | "parent_session_id" | "role" | "title" | "status" | "exit_code"> & {
   active: boolean;
   started_at: number;
-  ended_at: number | null;
 };
 
-type Adapters = Record<string, { available: boolean; label: string }>;
-
 export function AgentsPanel({
-  projectId,
-  refreshKey,
-  compact = false,
-  onOpenFull,
-  focusSessionId,
-  onFocusConsumed,
+  projectId, refreshKey, compact = false, onOpenFull, onOpenSession, onOpenSetup, focusSessionId, onFocusConsumed,
 }: {
   projectId: string;
   refreshKey: number;
   compact?: boolean;
   onOpenFull?: () => void;
+  onOpenSession?: (id: string) => void;
+  onOpenSetup?: () => void;
   focusSessionId?: string | null;
   onFocusConsumed?: () => void;
 }) {
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [adapters, setAdapters] = useState<Adapters>({});
-  const [selected, setSelected] = useState<Session | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [agentType, setAgentType] = useState("opencode");
-  const [role, setRole] = useState("worker");
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function load() {
-    const res = await fetch(`/api/projects/${projectId}/agents`);
-    const data = await res.json();
-    setSessions(data.sessions ?? []);
-    setAdapters(data.adapters ?? {});
-    if (!selected) setSelected(data.sessions?.[0] ?? null);
-  }
+  const base = `/api/projects/${projectId}/agents`;
+  const [revision, setRevision] = useState(0);
+  const [selectedId, setSelectedId] = useState("");
+  const [form, setForm] = useState<{ parent: Session | null } | null>(null);
+  const { data, loading, error } = useFetch<{ sessions: Session[] }>(`${base}?summary=1`, refreshKey + revision);
+  const sessions = useMemo(() => data?.sessions ?? [], [data]);
+  const selected = sessions.find((s) => s.id === selectedId) ?? sessions[0] ?? null;
 
   useEffect(() => {
-    load();
-  }, [projectId, refreshKey]);
-
-  useEffect(() => {
-    if (!focusSessionId || compact) return;
-    const match = sessions.find((s) => s.id === focusSessionId);
-    if (match) {
-      setSelected(match);
+    if (focusSessionId && !compact && sessions.some((s) => s.id === focusSessionId)) {
+      setSelectedId(focusSessionId);
       onFocusConsumed?.();
     }
   }, [focusSessionId, sessions, compact, onFocusConsumed]);
 
   const running = sessions.filter((s) => s.status === "running" || s.active).length;
-
-  async function launch() {
-    if (!prompt.trim()) return;
-    setBusy(true);
-    try {
-      await fetch(`/api/projects/${projectId}/agents`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          agentType,
-          role,
-          title: title.trim(),
-          prompt: prompt.trim(),
-        }),
-      });
-      setPrompt("");
-      setTitle("");
-      setShowForm(false);
-      await load();
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const sessionsByStatus = useMemo(() => {
     const out: Record<string, Session[]> = { running: [], done: [], error: [], stopped: [] };
     for (const s of sessions) out[s.status]?.push(s);
     return out;
   }, [sessions]);
 
+  const heading = (
+    <CardHeader
+      title={form?.parent ? "Delegate to a subagent" : "Agent sessions"}
+      subtitle={running ? `${running} active` : "Idle"}
+      right={compact ? <Button onClick={onOpenFull} variant="outline" size="xs">View all</Button> :
+        <Button onClick={() => setForm(form ? null : { parent: null })} variant="outline">
+          {form ? "Close" : "Run agent"}
+        </Button>}
+    />
+  );
+  const empty = !data && loading
+    ? <p className="p-4 text-xs text-fg-muted">Loading sessions…</p>
+    : error ? <p className="p-4 text-xs text-red" role="alert">Could not load sessions. Try refreshing.</p>
+    : <Empty title="No sessions yet" hint="Launch a saved subagent or start a basic run." />;
+
   if (compact) {
-    return (
-      <Card>
-        <CardHeader
-          title="Agent Sessions"
-          subtitle={running ? `${running} active` : "idle"}
-          right={
-            <Button onClick={onOpenFull} variant="outline" size="xs">
-              View all
-            </Button>
-          }
-        />
-        <div className="p-2">
-          {sessions.length === 0 ? (
-            <Empty title="No sessions yet" hint="Launch an agent to start working." />
-          ) : (
-            <div className="flex flex-col">
-              {sessions.slice(0, 5).map((s) => (
-                <SessionRow key={s.id} s={s} selected={false} onSelect={() => onOpenFull?.()} />
-              ))}
-            </div>
-          )}
-        </div>
-      </Card>
-    );
+    return <Card>{heading}<div className="p-2">
+      {!sessions.length ? empty : sessions.slice(0, 5).map((s) => (
+        <SessionRow key={s.id} s={s} selected={false} onSelect={() => onOpenSession?.(s.id)} />
+      ))}
+    </div></Card>;
   }
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Launch form */}
       <Card>
-        <CardHeader
-          title="Agent Sessions"
-          subtitle={running ? `${running} active` : "idle"}
-          right={
-            <Button onClick={() => setShowForm((v) => !v)} variant="outline">
-              {showForm ? "Close" : "Run agent"}
-            </Button>
-          }
-        />
-        {showForm && (
-          <div className="border-b border-border p-4">
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-              <Field label="Agent">
-                <Select value={agentType} onChange={(e) => setAgentType(e.target.value)}>
-                  {Object.entries(adapters).map(([k, v]) => (
-                    <option key={k} value={k} disabled={!v?.available}>
-                      {v?.label ?? k}
-                      {v?.available ? "" : " (not installed)"}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Role">
-                <Select value={role} onChange={(e) => setRole(e.target.value)}>
-                  <option value="worker">worker</option>
-                  <option value="master">master / orchestrator</option>
-                </Select>
-              </Field>
-              <div className="col-span-2">
-                <Field label="Title">
-                  <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Fix login flow" />
-                </Field>
-              </div>
-            </div>
-            <div className="mt-4">
-              <Field label="Prompt">
-                <Textarea
-                  rows={4}
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder={
-                    role === "master"
-                      ? "Direct the master agent — it will inspect the repo and coordinate workers."
-                      : "Describe the task for the worker agent. It runs in the project repo."
-                  }
-                />
-              </Field>
-            </div>
-            <div className="mt-3 flex items-center gap-2">
-              <Button onClick={launch} disabled={busy || adapters[agentType]?.available === false}>
-                {busy ? <Spinner /> : null}
-                {adapters[agentType]?.available === false ? "Agent not installed" : "Launch session"}
-              </Button>
-              <span className="text-[11px] text-fg-dim">
-                {role === "master"
-                  ? "master runs as the configured Master agent (Agent Setup)"
-                  : adapters[agentType]?.available
-                    ? `${adapters[agentType]?.label} CLI detected`
-                    : "CLI not found on PATH"}
-              </span>
-            </div>
-          </div>
-        )}
+        {heading}
+        {form && <AgentLaunch
+          key={form.parent?.id ?? "direct"}
+          projectId={projectId}
+          refreshKey={refreshKey}
+          parent={form.parent}
+          onOpenSetup={onOpenSetup}
+          onLaunched={(id) => {
+            setSelectedId(id);
+            setForm(null);
+            setRevision((n) => n + 1);
+          }}
+        />}
       </Card>
-
-      {/* Session list + inspector */}
-      {sessions.length === 0 ? (
-        <Card>
-          <Empty
-            title="No sessions yet"
-            hint="Launch an agent to start working. Output streams live into this list and the activity feed."
-          />
-        </Card>
-      ) : (
+      {!selected ? <Card>{empty}</Card> : (
         <SplitView
-          list={
-            <Card>
-              <div className="p-2">
-                <ColumnOfSessions
-                  sessions={sessionsByStatus}
-                  selected={selected}
-                  onSelect={setSelected}
-                  refreshKey={refreshKey}
-                />
-              </div>
-            </Card>
-          }
-          detail={
-            selected ? (
-              <Card className="lg:sticky lg:top-16">
-                <CardHeader
-                  title={selected.title || "Untitled session"}
-                  subtitle={`${selected.agent_type} · ${selected.role} · ${timeAgo(selected.started_at)}`}
-                  right={<Badge tone={sessionStatusTone(selected.status)}>{selected.status}</Badge>}
-                />
-                <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-[11px] text-fg-dim">
-                  <Dot tone={selected.active ? "amber" : "dim"} pulse={selected.active} />
-                  <span className="font-mono uppercase">{selected.current_step}</span>
-                  <span className="ml-auto">started {fmtTime(selected.started_at)}</span>
-                  <CopyButton text={selected.prompt} label="copy prompt" />
-                </div>
-                <TerminalViewer output={selected.output} maxHeight="420px" />
-              </Card>
-            ) : (
-              <Card>
-                <Empty title="Select a session" hint="Click a session from the list to view its output." />
-              </Card>
-            )
-          }
+          list={<Card><div className="p-2">
+            <ColumnOfSessions sessions={sessionsByStatus} selected={selected} onSelect={(s) => setSelectedId(s.id)} />
+          </div></Card>}
+          detail={<SessionDetail
+            key={selected.id} base={base} selected={selected} sessions={sessions}
+            refreshKey={refreshKey + revision} onSelect={setSelectedId}
+            onDelegate={() => setForm({ parent: selected })}
+          />}
         />
       )}
     </div>
+  );
+}
+
+function SessionDetail({ base, selected, sessions, refreshKey, onSelect, onDelegate }: {
+  base: string;
+  selected: Session;
+  sessions: Session[];
+  refreshKey: number;
+  onSelect: (id: string) => void;
+  onDelegate: () => void;
+}) {
+  const { data, error } = useFetch<{ session: Omit<StoredSession, "token"> }>(`${base}?sessionId=${encodeURIComponent(selected.id)}`, refreshKey);
+  const session = data?.session;
+  const parent = sessions.find((s) => s.id === selected.parent_session_id);
+  const children = sessions.filter((s) => s.parent_session_id === selected.id);
+  const lead = selected.role === "master";
+  return (
+    <Card className="lg:sticky lg:top-16">
+      <CardHeader
+        title={selected.title || "Untitled session"}
+        subtitle={[selected.agent_name, selected.agent_type, selected.role, timeAgo(selected.started_at)].filter(Boolean).join(" · ")}
+        right={<Badge tone={sessionStatusTone(selected.status)}>{selected.status}</Badge>}
+      />
+      {(lead || parent || session?.policy) && (
+        <div className="space-y-2 border-b border-border px-4 py-3">
+          {lead && <Button variant="outline" onClick={onDelegate}>Delegate to subagent</Button>}
+          {parent && <button onClick={() => onSelect(parent.id)} className="block max-w-full cursor-pointer truncate text-xs text-accent hover:underline">Lead session · {parent.title}</button>}
+          {children.map((child) => (
+            <button key={child.id} className="block max-w-full cursor-pointer truncate text-xs text-accent hover:underline" onClick={() => onSelect(child.id)}>
+              {child.agent_name} · {child.title} · {child.status}
+            </button>
+          ))}
+          {session?.policy && <AccessSummary policy={session.policy} />}
+        </div>
+      )}
+      {session ? <>
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-[11px] text-fg-dim">
+          <Dot tone={selected.active ? "amber" : "dim"} pulse={selected.active} />
+          <span className="font-mono uppercase">{session.current_step}</span>
+          <span className="ml-auto">started {fmtTime(selected.started_at)}</span>
+          <CopyButton text={session.prompt} label="copy prompt" />
+        </div>
+        {session.result_summary && <p className="break-words px-4 py-3 text-xs text-fg">{session.result_summary}</p>}
+        <TerminalViewer output={session.output} maxHeight="420px" />
+      </> : <p className="p-4 text-xs text-fg-muted">{error ? "Could not load output." : "Loading output…"}</p>}
+    </Card>
   );
 }
 
@@ -249,16 +152,13 @@ function ColumnOfSessions({
   sessions,
   selected,
   onSelect,
-  refreshKey,
 }: {
   sessions: Record<string, Session[]>;
   selected: Session | null;
   onSelect: (s: Session) => void;
-  refreshKey: number;
 }) {
   const order = ["running", "done", "error", "stopped"];
   const labels: Record<string, string> = { running: "Running", done: "Completed", error: "Failed", stopped: "Stopped" };
-  void refreshKey;
 
   return (
     <div className="flex flex-col gap-3">
@@ -300,7 +200,7 @@ function SessionRow({ s, selected, onSelect }: { s: Session; selected: boolean; 
           </Badge>
         </div>
         <div className="truncate text-[10px] text-fg-dim">
-          {s.agent_type} — {s.status}
+          {s.agent_name ? s.agent_name + " · " : ""}{s.agent_type} · {s.status}
           {s.exit_code !== null && s.status === "error" ? ` (exit ${s.exit_code})` : ""}
         </div>
       </div>

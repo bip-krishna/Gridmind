@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
-import { authenticateAgent } from "@/lib/internal-auth";
+import { agentMemoryScopes, authenticateAgent } from "@/lib/internal-auth";
 import { setContext, getProject } from "@/lib/db";
 import { publish } from "@/lib/events";
+import { retrieveMemories } from "@/lib/memory";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const url = new URL(req.url);
@@ -66,15 +67,18 @@ export async function GET(req: Request) {
   if (!project) return NextResponse.json({ error: "project not found" }, { status: 404 });
 
   const task = effectiveTaskId ? getTask(auth.session.project_id, effectiveTaskId) : null;
-  const projectContext = listContext(auth.session.project_id);
+  const taskOnly = auth.session.policy?.context_level === "task";
 
   // Retrieve relevant memory context for the task/session
-  const memoryResult = retrieveProjectContext({
+  const memoryOptions = {
     projectId: auth.session.project_id,
     sessionId: auth.session.id,
     taskId: effectiveTaskId,
     maxTokens: 1000,
-  });
+  };
+  const memoryResult = taskOnly
+    ? { ...retrieveMemories({ ...memoryOptions, scopes: agentMemoryScopes(auth.session) }), decisions: [] }
+    : retrieveProjectContext(memoryOptions);
 
   // Stage 5B: Retrieve relevant handoffs for the task
   const handoffsResult = effectiveTaskId
@@ -82,12 +86,13 @@ export async function GET(req: Request) {
         projectId: auth.session.project_id,
         taskId: effectiveTaskId,
         maxTokens: 600,
+        includeSourceTitle: !taskOnly,
       })
     : { handoffs: [], handoffsBrief: "", tokensUsed: 0, totalCandidates: 0, omittedCount: 0 };
 
   return NextResponse.json({
     ok: true,
-    project: {
+    project: taskOnly ? { id: project.id } : {
       id: project.id,
       name: project.name,
       repo_path: project.repo_path,
@@ -101,7 +106,7 @@ export async function GET(req: Request) {
       branch: task.branch,
       worktree_path: task.worktree_path,
     } : null,
-    context: projectContext,
+    context: taskOnly ? [] : listContext(auth.session.project_id),
     memories: memoryResult.memories,
     contextBrief: memoryResult.contextBrief,
     decisions: memoryResult.decisions,

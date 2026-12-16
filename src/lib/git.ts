@@ -54,7 +54,8 @@ export type MergeConflict = {
   fileName: string;
 };
 
-const repoInfoCache = new Map<string, GitRepoInfo>();
+// CLI sessions and external editors can change the repo outside dashboard operations.
+const repoInfoCache = new Map<string, { info: GitRepoInfo; expiresAt: number }>();
 
 export function invalidateRepoInfo(repoPath: string): void {
   repoInfoCache.delete(repoPath);
@@ -62,7 +63,7 @@ export function invalidateRepoInfo(repoPath: string): void {
 
 export async function getRepoInfo(repoPath: string): Promise<GitRepoInfo> {
   const cached = repoInfoCache.get(repoPath);
-  if (cached) return cached;
+  if (cached && cached.expiresAt > Date.now()) return cached.info;
   let info: GitRepoInfo;
   try {
     const check = await runGit(repoPath, ["rev-parse", "--is-inside-work-tree"], { allowFail: true });
@@ -87,7 +88,7 @@ export async function getRepoInfo(repoPath: string): Promise<GitRepoInfo> {
     info = { isRepo: false, branch: "", remote: null, filesChanged: 0, dirty: false };
   }
   if (info.isRepo) {
-    repoInfoCache.set(repoPath, info);
+    repoInfoCache.set(repoPath, { info, expiresAt: Date.now() + 3000 });
   }
   return info;
 }

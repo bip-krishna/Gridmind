@@ -1,3 +1,5 @@
+import type { AgentPolicy } from "../lib/agent-policy";
+import type { CheckpointInput } from "../lib/checkpoint-fields";
 /**
  * GridMind MCP Bridge Client
  *
@@ -85,11 +87,13 @@ export class GridMindClient {
     return this.request<{
       ok: boolean;
       session_id: string;
+      agent_config_id: string | null;
+      policy: AgentPolicy | null;
       project_id: string;
       task_id: string | null;
       role: string;
       agent_type: string;
-      title: string;
+      title: string | null;
       status: string;
       project: { id: string; name: string } | null;
       task: { id: string; title: string; status: string; branch: string | null; worktree_path: string | null } | null;
@@ -103,7 +107,7 @@ export class GridMindClient {
     const query = taskId ? `?task_id=${encodeURIComponent(taskId)}` : "";
     return this.request<{
       ok: boolean;
-      project: { id: string; name: string; repo_path: string };
+      project: { id: string; name?: string; repo_path?: string };
       task: { id: string; title: string; description: string; status: string; priority: string; branch: string | null; worktree_path: string | null } | null;
       context: { key: string; value: string }[];
       memories: unknown[];
@@ -553,11 +557,11 @@ export class GridMindClient {
       ok: boolean;
       task: {
         id: string;
-        project_id: string;
-        title: string;
-        description: string;
-        status: string;
-        priority: string;
+        project_id?: string;
+        title?: string;
+        description?: string;
+        status?: string;
+        priority?: string;
         issue_number: number;
       };
     }>("POST", "/api/internal/github/issue-to-task", {
@@ -565,13 +569,18 @@ export class GridMindClient {
     });
   }
 
-  /**
-   * Stage 5C: Record structured task execution result for current session.
-   */
+  async checkpoint(input: CheckpointInput & { scope?: "project_shared" | "task" | "agent_private" }) {
+    return this.request<{ id: string; captured: boolean; pending: number; scope: string }>(
+      "POST", "/api/internal/checkpoints", input
+    );
+  }
+
+  /** Record the structured result for the current session. */
   async reportResult(sessionId: string, input: {
     summary?: string;
     status?: string;
     files?: string[];
+    findings?: string[];
     decisions?: string[];
     blockers?: string[];
     nextSteps?: string[];
@@ -583,6 +592,7 @@ export class GridMindClient {
         result_summary: string | null;
         result_status: string | null;
         result_files: string[] | null;
+        result_findings: string[] | null;
         result_decisions: string[] | null;
         result_blockers: string[] | null;
         result_next_steps: string[] | null;
@@ -592,6 +602,7 @@ export class GridMindClient {
       summary: input.summary,
       status: input.status,
       files: input.files,
+      findings: input.findings,
       decisions: input.decisions,
       blockers: input.blockers,
       next_steps: input.nextSteps,

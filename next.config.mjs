@@ -1,8 +1,7 @@
-import type { NextConfig } from "next";
-
-const nextConfig: NextConfig = {
+/** @type {import("next").NextConfig} */
+const nextConfig = {
   serverExternalPackages: ["better-sqlite3", "node-pty"],
-  outputFileTracingRoot: __dirname,
+  outputFileTracingRoot: import.meta.dirname,
   experimental: {
     serverActions: {},
   },

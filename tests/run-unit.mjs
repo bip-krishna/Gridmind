@@ -14,9 +14,10 @@ await build({ entryPoints: ["src/lib/db.ts"], outfile: ".test-build/db.cjs", bun
 await build({ entryPoints: ["tests/github-integration.ts"], outfile: ".test-build/github-integration.cjs", bundle: true, platform: "node", format: "cjs", packages: "external" });
 await build({ entryPoints: ["tests/github-pr.ts"], outfile: ".test-build/github-pr.cjs", bundle: true, platform: "node", format: "cjs", packages: "external" });
 await build({ entryPoints: ["tests/terminal-regression.ts"], outfile: ".test-build/terminal-regression.cjs", bundle: true, platform: "node", format: "cjs", packages: "external" });
+await build({ entryPoints: ["tests/agent-access.ts"], outfile: ".test-build/agent-access.cjs", bundle: true, platform: "node", format: "cjs", packages: "external" });
 const dataDir = mkdtempSync(path.join(tmpdir(), "gridmind-unit-"));
 try {
-  for (const suite of ["memory-regression", "github-integration", "github-pr", "terminal-regression"]) {
+  for (const suite of ["memory-regression", "agent-access", "github-integration", "github-pr", "terminal-regression"]) {
     const result = spawnSync(process.execPath, ["--test", `.test-build/${suite}.cjs`], {
       stdio: "inherit", env: { ...process.env, GRIDMIND_DATA_DIR: path.join(dataDir, suite) },
     });

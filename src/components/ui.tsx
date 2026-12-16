@@ -14,7 +14,7 @@ export function Button({
 }) {
   const variants: Record<string, string> = {
     default:
-      "bg-fg text-bg hover:opacity-90 font-medium shadow-none border border-transparent active:scale-[0.99]",
+      "bg-accent text-accent-on hover:opacity-95 font-medium shadow-none border border-transparent active:scale-[0.99]",
     outline:
       "border border-border bg-transparent hover:bg-bg-subtle text-fg hover:border-border-strong font-medium",
     ghost:
@@ -180,7 +180,7 @@ export function Badge({
 
 export function Dot({ tone = "dim", pulse = false }: { tone?: string; pulse?: boolean }) {
   const map: Record<string, string> = {
-    accent: "bg-fg",
+    accent: "bg-accent",
     green: "bg-green",
     amber: "bg-amber",
     red: "bg-red",
@@ -280,7 +280,7 @@ export function Tab({
       className={cn(
         "relative px-2.5 py-2 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer select-none",
         active
-          ? "text-fg after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[1.5px] after:bg-fg"
+          ? "text-accent after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[1.5px] after:bg-accent"
           : "text-fg-muted hover:text-fg"
       )}
     >

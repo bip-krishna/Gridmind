@@ -39,12 +39,11 @@ The dashboard uses its own configured data directory. To display the same folder
 
 ## Local desktop setup
 
-Run these from the Gridmind source checkout. An installed `gridmind` command can replace `node bin/gridmind.mjs`. Node 22 or later and installed project dependencies are required.
+Follow the [install guide](../README.md#install) first. If you already ran `gridmind setup`, skip the first command. To add just one client, append `--clients codex`, `--clients claude`, `--clients cursor` or `--clients opencode`. With a source checkout, replace `gridmind` with `node bin/gridmind.mjs` from that checkout.
 
 ```bash
-npm run build:memory
-node bin/gridmind.mjs init --project /absolute/project
-node bin/gridmind.mjs gui --project /absolute/project
+gridmind setup --no-dashboard --project /absolute/project
+gridmind gui --project /absolute/project
 ```
 
 `gui` only reports standard app locations and prepared configuration. It does not install anything or monitor other processes. `doctor` checks the existing project client configurations.
@@ -52,8 +51,8 @@ node bin/gridmind.mjs gui --project /absolute/project
 For Claude Desktop:
 
 ```bash
-node bin/gridmind.mjs gui claude-desktop --project /absolute/project --dry-run
-node bin/gridmind.mjs gui claude-desktop --project /absolute/project
+gridmind gui claude-desktop --project /absolute/project --dry-run
+gridmind gui claude-desktop --project /absolute/project
 ```
 
 The second command updates Claude's user-level configuration, preserving other entries and backing up the previous file under this project's `.gridmind/backups/`. Each project gets a unique server name and explicit folder argument. Malformed, conflicting and symlinked configurations are left intact. Restart the app afterward. On macOS the file is under `~/Library/Application Support/Claude/`; Windows uses `%APPDATA%/Claude/`. The Linux path is prepared for compatible clients; official Claude Desktop availability must be checked separately.
@@ -61,7 +60,7 @@ The second command updates Claude's user-level configuration, preserving other e
 For an OpenAI local plugin:
 
 ```bash
-node bin/gridmind.mjs gui chatgpt-desktop --project /absolute/project
+gridmind gui chatgpt-desktop --project /absolute/project
 ```
 
 This prepares portable `plugin.json`, `mcp.json` and a project-specific local marketplace under `.gridmind/gui/openai/`. Run the returned `codex plugin marketplace add` command, restart the desktop app and install Gridmind from that marketplace. The plugin launches the installed Gridmind executable with this project's absolute path; it is not a self-contained binary or a public-directory submission. Direct project configuration from `init` is sufficient when a plugin card is unnecessary; avoid enabling duplicate connections for the same project.
@@ -78,8 +77,8 @@ OpenAI's Secure MCP Tunnel can forward requests to a local stdio command over an
 4. Inspect the plan, then start it in the foreground:
 
 ```bash
-node bin/gridmind.mjs tunnel --project /absolute/project --tunnel-id tunnel_YOUR_ID --dry-run
-node bin/gridmind.mjs tunnel --project /absolute/project --tunnel-id tunnel_YOUR_ID
+gridmind tunnel --project /absolute/project --tunnel-id tunnel_YOUR_ID --dry-run
+gridmind tunnel --project /absolute/project --tunnel-id tunnel_YOUR_ID
 ```
 
 5. In ChatGPT Plugins, add a custom MCP server, choose Tunnel, select the same tunnel and complete the app's required confirmation. Keep the runtime running while discovering tools and making calls.
@@ -92,14 +91,14 @@ Tunnel access defaults to read-only. Add `--write` to allow shared memory, conte
 ## Authenticated HTTP MCP
 
 ```bash
-node bin/gridmind.mjs serve --project /absolute/project
+gridmind serve --project /absolute/project
 # Enable writes only when wanted:
-node bin/gridmind.mjs serve --project /absolute/project --write
+gridmind serve --project /absolute/project --write
 ```
 
 The server prints its URL, token-file path, project and access mode. It listens only on `127.0.0.1`, using port 47831 by default (`--port` overrides it). The random bearer credential stays in `.gridmind/http-token`, with owner-only permissions. Enter its value into the client's secret/header field as `Authorization: Bearer …`. It never belongs in the URL or committed client configuration. Stop the server, remove the token file, then restart to rotate it.
 
-Each initialized HTTP connection has its own private-memory session; all clients must authenticate every request. The server bounds request bodies and active sessions, expires idle sessions, validates Host/Origin and closes sessions during shutdown. Default read-only mode advertises four read tools; `--write` exposes all seven memory tools. Tool annotations describe read/write behavior but enforcement happens in server registration and input validation.
+Each initialized HTTP connection has its own private-memory session; all clients must authenticate every request. The server bounds request bodies and active sessions, expires idle sessions, validates Host/Origin and closes sessions during shutdown. Default read-only mode advertises four read tools; `--write` exposes all eight memory tools, including `gridmind_checkpoint` for a structured progress update. Tool annotations describe read/write behavior but enforcement happens in server registration and input validation.
 
 This is an MCP endpoint, not an OAuth authorization server. A cloud client cannot connect directly to its loopback address. Public remote access would need a separately configured HTTPS boundary and suitable authentication; direct ChatGPT OAuth is not implemented by this endpoint. Gridmind does not automatically start public tunnels or forward its dashboard APIs. HTTP authentication follows the header credential boundary described in the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 
@@ -108,7 +107,7 @@ This is an MCP endpoint, not an OAuth authorization server. A cloud client canno
 Ask the app: "Use Gridmind to identify this project and read its saved context." For a writable local connection, save a harmless shared note, then retrieve it from a second client opened on the same folder. Finish by checking:
 
 ```bash
-node bin/gridmind.mjs connections --project /absolute/project
+gridmind connections --project /absolute/project
 ```
 
 Client names are self-reported MCP identities. The list records connection lifecycle, not OS process detection or proof that every new task used memory. Private notes belong to an individual MCP connection, not a permanent provider identity. An app restart creates a new connection.

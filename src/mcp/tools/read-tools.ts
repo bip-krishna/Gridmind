@@ -19,6 +19,8 @@ export function registerReadTools(server: McpServer, client: GridMindClient) {
               type: "text",
               text: JSON.stringify({
                 session_id: result.session_id,
+                agent_config_id: result.agent_config_id,
+                policy: result.policy,
                 project_id: result.project_id,
                 task_id: result.task_id,
                 role: result.role,

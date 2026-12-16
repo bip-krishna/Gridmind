@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getProject } from "@/lib/db";
 import { retrieveMemories } from "@/lib/memory";
-import { authenticateAgent } from "@/lib/internal-auth";
+import { agentMemoryScopes, authenticateAgent } from "@/lib/internal-auth";
 import { retrievalInput } from "@/lib/retrieval-input";
 
 export const runtime = "nodejs";
@@ -26,7 +26,11 @@ export async function GET(
   // Private memory is ONLY accessible if request carries a valid Bearer token for that session.
   let authenticatedSessionId: string | undefined = undefined;
   let effectiveTaskId: string | undefined;
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.read");
+  // An invalid or restricted credential must not fall back to the public dashboard view.
+  if (!auth.ok && req.headers.has("authorization")) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   if (auth.ok) {
     if (auth.session.project_id !== id) {
       return NextResponse.json({ error: "project mismatch — agent does not belong to this project" }, { status: 403 });
@@ -51,6 +55,7 @@ export async function GET(
     projectId: id,
     sessionId: authenticatedSessionId,
     taskId: effectiveTaskId,
+    scopes: auth.ok ? agentMemoryScopes(auth.session) : undefined,
     query,
     maxTokens,
   });

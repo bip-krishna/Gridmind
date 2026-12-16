@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 const MAX_DIFF_CHARS = 30000;
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "git.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   let body: Record<string, unknown> = {};

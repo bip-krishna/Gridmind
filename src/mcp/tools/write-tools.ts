@@ -1,11 +1,27 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { GridMindClient } from "../client";
+import { checkpointFields } from "../../lib/checkpoint-fields";
 
 /**
  * Register WRITE MCP tools for GridMind
  */
 export function registerWriteTools(server: McpServer, client: GridMindClient) {
+  server.registerTool("gridmind_checkpoint", {
+    description: "Save a concise milestone, blocker or final update using this session's memory permissions. Omit scope for the allowed project, assigned task or private default. Never include transcripts or credentials. Decisions here are notes only.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: z.strictObject({
+      ...checkpointFields, scope: z.enum(["project_shared", "task", "agent_private"]).optional(),
+    }),
+  }, async input => {
+    try {
+      const result = await client.checkpoint(input);
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+    }
+  });
+
   // 4. gridmind_record_memory
   server.tool(
     "gridmind_record_memory",

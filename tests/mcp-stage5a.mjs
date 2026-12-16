@@ -173,13 +173,14 @@ async function run() {
   assert(Array.isArray(toolsResult.tools), "tools/list returns an array of tools");
   assert(toolsResult.tools.length >= 8, `tools/list returns at least 8 tools (got ${toolsResult.tools.length})`);
 
-  // 3. Test all 8 tools are registered
-  console.log("\n--- Test 3: All 8 Tools Registered ---");
+  // 3. Test core tools are registered
+  console.log("\n--- Test 3: Core Tools Registered ---");
   const expectedTools = [
     "gridmind_get_session_context",
     "gridmind_get_context",
     "gridmind_search_memory",
     "gridmind_record_memory",
+    "gridmind_checkpoint",
     "gridmind_get_task",
     "gridmind_update_task_status",
     "gridmind_record_decision",
@@ -323,6 +324,17 @@ async function run() {
   const sharedResult = parseToolText(searchSharedMem);
   const foundShared = sharedResult.memories && sharedResult.memories.some((m) => m.content.includes("All API responses must use JSON"));
   assert(foundShared, "Worker A retrieves project_shared memory");
+
+  const update = { name: "gridmind_checkpoint", arguments: {
+    summary: "Callback verified", findings: ["State check passes"], next_steps: ["Retry the staging redirect"],
+    status: "milestone", files: ["src/oauth.ts"],
+  } };
+  const checkpoint = parseToolText(await mcpA.client.callTool(update));
+  assert(checkpoint.captured && checkpoint.scope === "project_shared", "MCP bridge saves a checkpoint within the session policy");
+  const retry = parseToolText(await mcpA.client.callTool(update));
+  assert(retry.id === checkpoint.id, "MCP bridge retry reuses the same checkpoint");
+  const resumed = parseToolText(await mcpA.client.callTool({ name: "gridmind_search_memory", arguments: { query: "staging redirect" } }));
+  assert(resumed.memories.filter(item => item.id === checkpoint.id).length === 1, "Checkpoint is searchable once");
 
   // 13. Test worker can access own private memory
   console.log("\n--- Test 13: Worker Can Access Own Private Memory ---");

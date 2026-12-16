@@ -83,9 +83,12 @@ export function terminalDimensions(cols: unknown, rows: unknown) {
 }
 async function nativeSpawn(): Promise<TerminalSpawn> {
   try {
-    const pty = await import("node-pty");
+    // Optional native dependency. Keep it out of the dashboard build so systems
+    // without a compiler or a matching PTY binary can still use project memory.
+    const moduleName = "node-pty";
+    const pty = await import(/* webpackIgnore: true */ moduleName);
     return (file, args, options) => pty.spawn(file, args, options);
-  } catch { throw new TerminalError("The terminal runtime is unavailable. Run npm install in Gridmind, then restart the server.", 503); }
+  } catch { throw new TerminalError("The terminal needs node-pty. Reinstall Gridmind with optional dependencies and native build tools, then restart the dashboard.", 503); }
 }
 const execFileAsync = promisify(execFile);
 type OwnedProcess = { pid: number; started: string };

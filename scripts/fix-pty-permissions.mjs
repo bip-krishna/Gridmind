@@ -7,7 +7,13 @@ import { createRequire } from "node:module";
 // users to repair node_modules manually (microsoft/node-pty#919).
 if (process.platform === "darwin") {
   const require = createRequire(import.meta.url);
-  const directory = path.dirname(require.resolve("node-pty/package.json"));
+  // npm may omit this optional dependency on hosts without a matching prebuild.
+  let directory;
+  try { directory = path.dirname(require.resolve("node-pty/package.json")); }
+  catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    process.exit(0);
+  }
   for (const relative of [`prebuilds/darwin-${process.arch}/spawn-helper`, "build/Release/spawn-helper"]) {
     const file = path.join(directory, relative);
     if (!fs.existsSync(file)) continue;

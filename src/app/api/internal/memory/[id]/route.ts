@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticateAgent } from "@/lib/internal-auth";
+import { authenticateAgent, canAccessMemory } from "@/lib/internal-auth";
 import { updateMemory, getMemory, getProject, type MemoryType } from "@/lib/db";
 import { publish } from "@/lib/events";
 
@@ -11,7 +11,7 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "memory.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const projectId = auth.session.project_id;
@@ -43,21 +43,8 @@ export async function PATCH(
   if (!existing || existing.archived_at !== null) {
     return NextResponse.json({ error: "memory not found or archived" }, { status: 404 });
   }
-  if (existing.scope === "agent_private" && existing.session_id !== auth.session.id) {
-    return NextResponse.json(
-      { error: "forbidden — cannot modify another session's private memory" },
-      { status: 403 }
-    );
-  }
-  if (existing.scope === "task") {
-    if (auth.session.role !== "master") {
-      if (!auth.session.task_id || existing.task_id !== auth.session.task_id) {
-        return NextResponse.json(
-          { error: "forbidden — worker cannot modify another task's memory" },
-          { status: 403 }
-        );
-      }
-    }
+  if (!canAccessMemory(auth.session, existing)) {
+    return NextResponse.json({ error: "memory outside session scope" }, { status: 403 });
   }
 
   const patch: { content?: string; type?: MemoryType; importance?: number } = {};

@@ -114,11 +114,11 @@ export function TeamGraph({
   useEffect(() => {
     setEdges(built.edges);
     setNodes((prev) => {
-      const prevById = new Map(prev.map((n) => [n.id, n]));
-      return built.nodes.map((n) => {
-        const existing = prevById.get(n.id);
-        return existing ? { ...existing, data: n.data } : n;
-      });
+      // Keep dragged positions on live refresh, but re-center the whole row when membership changes.
+      if (prev.length !== built.nodes.length || prev.some((n, i) => n.id !== built.nodes[i].id)) {
+        return built.nodes;
+      }
+      return prev.map((node, i) => ({ ...node, data: built.nodes[i].data }));
     });
   }, [built, setEdges, setNodes]);
 
@@ -150,6 +150,7 @@ export function TeamGraph({
   return (
     <div style={{ height }} className="w-full overflow-hidden rounded-lg border border-border bg-bg">
       <ReactFlow
+        key={nodes.map((node) => node.id).join(":")}
         nodes={nodes}
         edges={edges}
         onNodesChange={onNodesChange}

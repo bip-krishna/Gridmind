@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticateAgent } from "@/lib/internal-auth";
+import { agentMemoryScopes, authenticateAgent, canAccessMemory } from "@/lib/internal-auth";
 import {
   createMemory,
   getProject,
@@ -19,7 +19,7 @@ const VALID_TYPES: MemoryType[] = ["fact", "discovery", "constraint", "note"];
 const VALID_SOURCES: MemorySource[] = ["agent", "user", "task", "decision"];
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "memory.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const projectId = auth.session.project_id;
@@ -37,6 +37,9 @@ export async function POST(req: Request) {
 
   if (!body.scope || !VALID_SCOPES.includes(body.scope as MemoryScope)) {
     return NextResponse.json({ error: `scope must be one of: ${VALID_SCOPES.join(", ")}` }, { status: 400 });
+  }
+  if (!agentMemoryScopes(auth.session).includes(body.scope as MemoryScope)) {
+    return NextResponse.json({ error: "memory outside session scope" }, { status: 403 });
   }
   if (!body.type || !VALID_TYPES.includes(body.type as MemoryType)) {
     return NextResponse.json({ error: `type must be one of: ${VALID_TYPES.join(", ")}` }, { status: 400 });
@@ -108,7 +111,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const projectId = auth.session.project_id;
@@ -122,6 +125,10 @@ export async function GET(req: Request) {
 
   if (scope && !VALID_SCOPES.includes(scope)) {
     return NextResponse.json({ error: `scope must be one of: ${VALID_SCOPES.join(", ")}` }, { status: 400 });
+  }
+
+  if (scope && !agentMemoryScopes(auth.session).includes(scope)) {
+    return NextResponse.json({ error: "memory outside session scope" }, { status: 403 });
   }
 
   // Cross-task authorization on direct task_id query:
@@ -139,29 +146,13 @@ export async function GET(req: Request) {
   // When scope is agent_private, query strictly for auth.session.id.
   const effectiveSessionId = scope === "agent_private" ? auth.session.id : undefined;
 
-  let memories = listMemories(projectId, {
+  const records = listMemories(projectId, {
     scope: scope ?? undefined,
     task_id: taskId ?? undefined,
     session_id: effectiveSessionId,
     includeArchived,
   });
 
-  // Server-side visibility enforcement:
-  // 1. Private memories only visible to creating session
-  // 2. Task memories visible only if session is authorized (master or assigned to that task)
-  memories = memories.filter((m) => {
-    if (m.scope === "agent_private" && m.session_id !== auth.session.id) {
-      return false;
-    }
-    if (m.scope === "task") {
-      if (auth.session.role !== "master") {
-        if (!auth.session.task_id || m.task_id !== auth.session.task_id) {
-          return false;
-        }
-      }
-    }
-    return true;
-  });
-
+  const memories = records.filter((m) => canAccessMemory(auth.session, m));
   return NextResponse.json({ memories });
 }

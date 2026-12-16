@@ -9,21 +9,24 @@ export const runtime = "nodejs";
  * Used by MCP and internal agents to discover their project, session, role, and task.
  */
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "session.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const session = auth.session;
-  const project = getProject(session.project_id);
-  const task = session.task_id ? getTask(session.project_id, session.task_id) : null;
+  const level = session.policy?.context_level ?? "project";
+  const project = level === "project" ? getProject(session.project_id) : null;
+  const task = session.task_id && level !== "prompt" ? getTask(session.project_id, session.task_id) : null;
 
   return NextResponse.json({
     ok: true,
     session_id: session.id,
+    agent_config_id: session.agent_config_id,
+    policy: session.policy,
     project_id: session.project_id,
     task_id: session.task_id,
     role: session.role,
     agent_type: session.agent_type,
-    title: session.title,
+    title: level === "prompt" ? null : session.title,
     status: session.status,
     project: project ? { id: project.id, name: project.name } : null,
     task: task ? {

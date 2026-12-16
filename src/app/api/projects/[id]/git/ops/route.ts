@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { getProject } from "@/lib/db";
+import { captureCommit, commitSubject } from "@/lib/git-checkpoint";
 import {
   getCurrentBranch,
   createBranch,
   checkoutBranch,
   listBranches,
   commitAll,
+  runGit,
   diffByCommit,
   diffWorkingTree,
   getRepoInfo,
@@ -46,13 +48,26 @@ export async function POST(
       }
       case "commit": {
         if (!body.message?.trim()) return NextResponse.json({ error: "message is required" }, { status: 400 });
-        await commitAll(project.repo_path, body.message.trim());
-        const [current, info] = await Promise.all([
-          getCurrentBranch(project.repo_path),
-          getRepoInfo(project.repo_path),
-        ]);
-        publish(id, "git:commit", { branch: current, message: body.message.trim() });
-        return NextResponse.json({ ok: true, current, dirty: info.dirty });
+        const message = body.message.trim();
+        await commitAll(project.repo_path, message);
+        try {
+          const [sha, current, info] = await Promise.all([
+            runGit(project.repo_path, ["rev-parse", "--verify", "HEAD"]),
+            getCurrentBranch(project.repo_path),
+            getRepoInfo(project.repo_path),
+          ]);
+          const commitSha = sha.trim();
+          publish(id, "git:commit", { branch: current, message: commitSubject(message), commit_sha: commitSha });
+          const memoryCapture = await captureCommit({
+            projectId: id, worktreePath: project.repo_path, commitSha, branch: current, message,
+          });
+          return NextResponse.json({ ok: true, current, dirty: info.dirty, commit_sha: commitSha, memory_capture: memoryCapture });
+        } catch {
+          return NextResponse.json({
+            error: "The commit succeeded but Gridmind could not confirm its checkpoint. Do not repeat the commit.",
+            commit_succeeded: true,
+          }, { status: 500 });
+        }
       }
       case "diff": {
         const files: GitDiffFile[] = body.base

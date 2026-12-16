@@ -46,3 +46,7 @@ next-env.d.ts
 .gridmind/
 
 .test-build/
+/releases/
+
+# Separate ChatGPT Sites checkout. The portable field guide lives in website/.
+/site-guide/

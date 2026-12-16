@@ -1,4 +1,5 @@
 import { captureMemory } from "@/lib/memory-capture";
+import { canShareMemory } from "@/lib/agent-policy";
 import { NextResponse } from "next/server";
 import { authenticateAgent } from "@/lib/internal-auth";
 import { getProject, getTask, createHandoff, listHandoffs, type HandoffStatus } from "@/lib/db";
@@ -13,7 +14,7 @@ const MAX_ARRAY_ITEMS = 50;
 const MAX_ITEM_LENGTH = 500;
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "handoffs.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);
@@ -172,28 +173,30 @@ export async function POST(req: Request) {
     target_task_id: handoff.target_task_id,
   });
 
-  let memoryCapture = { captured: true, pending: 0 };
+  let memoryCapture = { captured: false, pending: 0 };
 
   // Auto-record handoff to project memory
-  try {
-    memoryCapture = captureMemory(auth.session.project_id, {
-      scope: "project_shared",
-      type: "discovery",
-      content: `Handoff [${handoff.id.slice(0, 8)}] Task ${handoff.source_task_id} -> ${handoff.target_task_id}: ${handoff.summary}${handoff.commit_sha ? ` (Commit: ${handoff.commit_sha.slice(0, 7)})` : ""}`,
-      importance: 2,
-      source: "agent",
-      session_id: auth.session.id,
-      task_id: handoff.source_task_id,
-    });
-  } catch {
-    return NextResponse.json({ error: "Action saved, but memory capture failed. Save the summary with record_memory." }, { status: 500 });
+  if (canShareMemory(auth.session.policy)) {
+    try {
+      memoryCapture = captureMemory(auth.session.project_id, {
+        scope: "project_shared",
+        type: "discovery",
+        content: `Handoff [${handoff.id.slice(0, 8)}] Task ${handoff.source_task_id} -> ${handoff.target_task_id}: ${handoff.summary}${handoff.commit_sha ? ` (Commit: ${handoff.commit_sha.slice(0, 7)})` : ""}`,
+        importance: 2,
+        source: "agent",
+        session_id: auth.session.id,
+        task_id: handoff.source_task_id,
+      });
+    } catch {
+      return NextResponse.json({ error: "Action saved, but memory capture failed. Save the summary with record_memory." }, { status: 500 });
+    }
   }
 
   return NextResponse.json({ ok: true, handoff, memory_capture: memoryCapture }, { status: 201 });
 }
 
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);

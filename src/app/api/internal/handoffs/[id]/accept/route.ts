@@ -9,7 +9,7 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "handoffs.write");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);

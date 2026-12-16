@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 const MAX_BRANCHES = 50;
 
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "git.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const url = new URL(req.url);

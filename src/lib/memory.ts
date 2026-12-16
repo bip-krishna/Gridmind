@@ -170,17 +170,21 @@ export function estimateTokens(text: string): number {
  * Retrieve, rank, filter, and budget-compact project-scoped memories.
  */
 export function retrieveMemories(options: RetrieveMemoryOptions): RetrievalResult {
-  const { projectId, sessionId, taskId, query, maxTokens = 1000, scopes, types } = options;
+  return retrieveMemoryContext(options).result;
+}
 
-  flushMemoryCaptures(projectId);
-
-  // 1. Fetch unarchived memories for project
-  // We fetch all active memories for the project and apply visibility in memory for complete control
-  const allActive = listMemories(projectId, { includeArchived: false });
-  // Decisions remain authoritative in their own table; old and new records are retrievable.
-  for (const decision of listDecisions(projectId)) {
-    if (decision.status === "superseded") continue;
-    if (allActive.some((m) => m.source === "decision" && m.content === `Architectural Decision: ${decision.title}`)) continue;
+export function retrieveMemoryContext(options: RetrieveMemoryOptions) {
+  const { projectId, sessionId, taskId, scopes, types } = options;
+  const shared = !scopes || scopes.includes("project_shared");
+  // A task-only read must also be able to recover an interrupted checkpoint.
+  const queue = flushMemoryCaptures(projectId);
+  const capture = shared ? queue : { captured: true, pending: 0 };
+  const decisions = shared ? listDecisions(projectId).filter((d) => d.status !== "superseded") : [];
+  // Apply visibility before reading content or computing candidate counts.
+  const allActive = listMemories(projectId, { visibleTo: { sessionId, taskId, scopes } });
+  const recorded = new Set(allActive.filter((m) => m.source === "decision").map((m) => m.content));
+  for (const decision of decisions) {
+    if (recorded.has(`Architectural Decision: ${decision.title}`)) continue;
     allActive.push({
       id: `decision:${decision.id}`, project_id: projectId,
       scope: "project_shared", session_id: null, task_id: null,
@@ -190,31 +194,11 @@ export function retrieveMemories(options: RetrieveMemoryOptions): RetrievalResul
     });
   }
 
-  // 2. Apply Visibility Rules
-  const candidates: Memory[] = [];
-  for (const m of allActive) {
-    if (types && !types.includes(m.type)) continue;
-    // If specific scopes were requested, enforce them
-    if (scopes && !scopes.includes(m.scope)) {
-      continue;
-    }
+  const candidates = types ? allActive.filter((m) => types.includes(m.type)) : allActive;
+  return { capture, decisions, result: rankMemories(candidates, options) };
+}
 
-    if (m.scope === "project_shared") {
-      // Shared: visible to all sessions in this project
-      candidates.push(m);
-    } else if (m.scope === "task") {
-      // Task: visible only if assigned to the same task
-      if (taskId && m.task_id === taskId) {
-        candidates.push(m);
-      }
-    } else if (m.scope === "agent_private") {
-      // Private: visible ONLY to the creating session
-      if (sessionId && m.session_id === sessionId) {
-        candidates.push(m);
-      }
-    }
-  }
-
+function rankMemories(candidates: Memory[], { query, maxTokens = 1000 }: RetrieveMemoryOptions): RetrievalResult {
   const totalCandidates = candidates.length;
   if (totalCandidates === 0) {
     return {
@@ -247,38 +231,51 @@ export function retrieveMemories(options: RetrieveMemoryOptions): RetrievalResul
   const notice = `[... ${totalCandidates} lower-priority memories omitted for brevity]`;
   const contentBudget = Math.max(0, budget - estimateTokens("\n\n" + notice));
 
-  function brief(items: ScoredMemory[]): string {
-    return ([
-      ["project_shared", "[PROJECT SHARED KNOWLEDGE]"],
-      ["task", "[CURRENT TASK CONTEXT]"],
-      ["agent_private", "[YOUR PRIVATE NOTES]"],
-    ] as const).flatMap(([scope, header]) => {
-      const matches = items.filter((m) => m.scope === scope);
-      return matches.length ? [header + "\n" + matches.map(formatMemoryLine).join("\n")] : [];
-    }).join("\n\n");
-  }
-
+  // Charge headers and separators once. Rebuilding the complete brief for
+  // each candidate and each possible excerpt was quadratic in the output size.
+  const headers: Record<MemoryScope, string> = {
+    project_shared: "[PROJECT SHARED KNOWLEDGE]",
+    task: "[CURRENT TASK CONTEXT]",
+    agent_private: "[YOUR PRIVATE NOTES]",
+  };
+  const lines: Record<MemoryScope, string[]> = { project_shared: [], task: [], agent_private: [] };
+  let remaining = contentBudget * 4;
+  const minPrefix = "- [note] ".length;
   for (const mem of scored) {
-    if (estimateTokens(brief([...selected, mem])) <= contentBudget) {
-      selected.push(mem);
-      continue;
+    if (remaining < minPrefix + 1) break;
+    const group = lines[mem.scope];
+    const header = headers[mem.scope];
+    const separator = group.length ? 1 : header.length + 1 + (selected.length ? 2 : 0);
+    const available = remaining - separator;
+    if (available < minPrefix) continue;
+    let item = mem;
+    let line = formatMemoryLine(item);
+    if (line.length > available) {
+      const suffix = "… [truncated]";
+      const minimum = Math.min(80, mem.content.length);
+      if (available < minimum + suffix.length + minPrefix) continue;
+      let low = 0;
+      let high = Math.min(available, mem.content.length);
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const content = mem.content.slice(0, mid) + suffix;
+        if (formatMemoryLine({ ...mem, content }).length <= available) low = mid;
+        else high = mid - 1;
+      }
+      if (low < minimum) continue;
+      item = { ...mem, content: mem.content.slice(0, low) + suffix, truncated: true };
+      line = formatMemoryLine(item);
     }
-    // Binary search accounts for delimiter escaping and formatting overhead.
-    let low = 0;
-    let high = mem.content.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      const excerpt = { ...mem, content: mem.content.slice(0, mid) + "… [truncated]", truncated: true };
-      if (estimateTokens(brief([...selected, excerpt])) <= contentBudget) low = mid;
-      else high = mid - 1;
-    }
-    if (low >= Math.min(80, mem.content.length)) {
-      selected.push({ ...mem, content: mem.content.slice(0, low) + "… [truncated]", truncated: true });
-    }
+    selected.push(item);
+    group.push(line);
+    remaining -= separator + line.length;
   }
 
   const omittedCount = totalCandidates - selected.length;
-  let contextBrief = brief(selected);
+  let contextBrief = (Object.keys(lines) as MemoryScope[])
+    .filter((scope) => lines[scope].length)
+    .map((scope) => [headers[scope], ...lines[scope]].join("\n"))
+    .join("\n\n");
   if (contextBrief && omittedCount > 0) {
     contextBrief += `\n\n[... ${omittedCount} lower-priority memories omitted for brevity]`;
   }

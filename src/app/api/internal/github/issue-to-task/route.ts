@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticateAgent } from "@/lib/internal-auth";
+import { hasPermission } from "@/lib/agent-policy";
 import { getProject, createTask } from "@/lib/db";
 import { github, parseGithubRepo, getIssue } from "@/lib/github";
 import { newId } from "@/lib/agents";
@@ -8,7 +9,7 @@ import { publish } from "@/lib/events";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "github.import");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);
@@ -65,7 +66,10 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ok: true,
-      task,
+      // Importing a known issue number can succeed without disclosing its details.
+      task: hasPermission(auth.session.policy, "github.read")
+        ? task
+        : { id: task.id, issue_number: task.issue_number },
     }, { status: 201 });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

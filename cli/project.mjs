@@ -32,8 +32,8 @@ export function projectInfo(start = process.cwd(), create = false) {
   const root = projectRoot(start);
   const directory = path.join(root, ".gridmind");
   const file = path.join(directory, "project.json");
-  for (const location of [directory, file]) {
-    if (fs.existsSync(location) && fs.lstatSync(location).isSymbolicLink()) throw new Error("Project memory directory/manifest must not be a symlink");
+  for (const location of [directory, file, path.join(directory, "gridmind.db")]) {
+    if (fs.lstatSync(location, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Project memory directory/manifest or database must not be a symlink");
   }
   if (!fs.existsSync(file) && create) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

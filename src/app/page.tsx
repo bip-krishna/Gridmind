@@ -26,6 +26,8 @@ export default function HomePage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const folderName = repoPath.trim().split(/[\\/]+/).filter(Boolean).at(-1) || "Project";
+  const projectName = name.trim() || folderName;
 
   async function load(signal?: AbortSignal) {
     setLoading(true);
@@ -55,14 +57,14 @@ export default function HomePage() {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim() || !repoPath.trim() || busy) return;
+    if (!repoPath.trim() || busy) return;
     setBusy(true);
     setFormError(null);
     try {
       const response = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), repo_path: repoPath.trim(), github_repo: githubRepo.trim() || null }),
+        body: JSON.stringify({ name: projectName, repo_path: repoPath.trim(), github_repo: githubRepo.trim() || null }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Your project could not be added.");
@@ -122,29 +124,29 @@ export default function HomePage() {
             <form id="new-project-form" onSubmit={create} className="p-5 sm:p-7">
               <div className="mb-6">
                 <h2 className="text-lg font-semibold tracking-tight">Add a project</h2>
-                <p className="mt-1 text-sm leading-6 text-fg-muted">Choose an existing Git repository on this computer. Your files stay where they are.</p>
+                <p className="mt-1 text-sm leading-6 text-fg-muted">Paste the full path to a Git repository on this computer. Your files stay where they are.</p>
               </div>
-              <div className="grid gap-5 sm:grid-cols-2">
-                <Field label="Project name">
-                  <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Customer portal" autoFocus required disabled={busy} className="!h-11 !text-sm" />
-                </Field>
-                <Field label="Local repository folder">
-                  <Input value={repoPath} onChange={(event) => setRepoPath(event.target.value)} placeholder="/Users/you/projects/customer-portal" required disabled={busy} className="!h-11 !text-sm" aria-describedby="repository-folder-help" />
-                </Field>
-              </div>
-              <p id="repository-folder-help" className="mt-3 text-xs leading-5 text-fg-dim">Use the full folder path. The folder must already contain a Git repository.</p>
+              <Field label="Local repository folder">
+                <Input value={repoPath} onChange={(event) => setRepoPath(event.target.value)} placeholder="/Users/you/projects/customer-portal" autoFocus required spellCheck={false} disabled={busy} className="!h-11 !text-sm" aria-describedby="repository-folder-help" />
+              </Field>
+              <p id="repository-folder-help" className="mt-3 break-all text-xs leading-5 text-fg-dim">
+                {repoPath.trim() ? <>This project will appear as <strong className="font-medium text-fg">{projectName}</strong>.</> : "Gridmind uses the folder name as the project name."}
+              </p>
               <details className="mt-5 rounded-md border border-border px-4 py-3 text-sm text-fg-muted">
-                <summary className="cursor-pointer font-medium text-fg">Link a GitHub repository <span className="font-normal text-fg-dim">(optional)</span></summary>
-                <div className="mt-4 max-w-md">
+                <summary className="cursor-pointer font-medium text-fg">Custom name and GitHub repository <span className="font-normal text-fg-dim">(optional)</span></summary>
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <Field label="Project name">
+                    <Input value={name} onChange={(event) => setName(event.target.value)} placeholder={folderName} disabled={busy} className="!h-10 !text-sm" />
+                  </Field>
                   <Field label="GitHub repository">
                     <Input value={githubRepo} onChange={(event) => setGithubRepo(event.target.value)} placeholder="owner/repository" disabled={busy} className="!h-10 !text-sm" />
                   </Field>
-                  <p className="mt-2 text-xs leading-5">You can connect your GitHub account and choose a repository later from Apps & integrations.</p>
                 </div>
+                <p className="mt-2 text-xs leading-5">You can connect your GitHub account and choose a repository later from Apps & integrations.</p>
               </details>
               {formError && <div role="alert" className="mt-5 rounded-md border border-red/25 bg-red-soft px-4 py-3 text-sm text-red">{formError}</div>}
               <div className="mt-6 flex items-center gap-3">
-                <Button type="submit" disabled={busy || !name.trim() || !repoPath.trim()} className="!h-10 !px-4 !text-sm">{busy && <Spinner />}{busy ? "Adding project…" : "Add project"}</Button>
+                <Button type="submit" disabled={busy || !repoPath.trim()} className="!h-10 !px-4 !text-sm">{busy && <Spinner />}{busy ? "Adding project…" : "Add project"}</Button>
                 <Button type="button" variant="ghost" onClick={toggleCreate} disabled={busy} className="!h-10 !text-sm">Cancel</Button>
               </div>
             </form>
@@ -164,6 +166,7 @@ export default function HomePage() {
               <h3 className="text-lg font-semibold tracking-tight">Start with a project you’re working on.</h3>
               <p className="mt-2 max-w-lg text-sm leading-6 text-fg-muted">Add its local folder to see shared memory, coordinate work, and bring GitHub issues into your task list.</p>
               <Button onClick={() => setShowCreate(true)} className="mt-6 !h-10 !px-4 !text-sm">Add your first project</Button>
+              <p className="mt-5 max-w-xl text-sm leading-6 text-fg-muted">Prefer the terminal? With the Gridmind CLI installed, run <code className="rounded bg-bg-subtle px-1.5 py-1 font-mono text-xs text-fg">gridmind setup</code> in your repository to configure your coding apps and open a dashboard using that folder’s memory.</p>
             </div>
           ) : visibleProjects.length === 0 && !loading ? (
             <div className="rounded-lg border border-border px-6 py-10 text-center"><h3 className="font-medium">No projects match “{query}”</h3><button onClick={() => setQuery("")} className="mt-3 text-sm text-fg-muted underline underline-offset-4">Clear search</button></div>

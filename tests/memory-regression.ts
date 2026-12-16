@@ -7,7 +7,9 @@ import Database from "better-sqlite3";
 import { db, dataDir, createProject, createSession, createMemory, createDecision, setContext, createTask, getSession, getTask } from "../src/lib/db";
 import { retrieveMemories } from "../src/lib/memory";
 import { retrieveProjectContext } from "../src/lib/project-context";
+import { listSharedCheckpoints, saveCheckpoint } from "../src/lib/checkpoints";
 import { captureMemory, flushMemoryCaptures } from "../src/lib/memory-capture";
+import { composeTopologyCards } from "../src/lib/topology";
 import { OpenCodeAdapter } from "../src/lib/agents";
 import { startAgentSession } from "../src/lib/runner";
 import { POST as searchPost, GET as searchGet } from "../src/app/api/internal/memory/retrieve/route";
@@ -194,6 +196,11 @@ setTimeout(()=>process.exit(7), 250);
     assert.equal(getTask("runner-project", "worker-task")?.status, "failed");
     const delivered = JSON.parse(fs.readFileSync(promptFile, "utf8"));
     assert.match(delivered.prompt, /worker-rule: Keep durable state/);
+    assert.match(delivered.prompt, /POST \/checkpoints/);
+    assert.match(delivered.prompt, /"findings"/);
+    const [failure] = listSharedCheckpoints("runner-project").values();
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.origin, "automatic");
     assert.match(delivered.prompt, /Preserve data on upgrade/);
     assert.notEqual(delivered.cwd, repo);
     assert.ok(!retrieveMemories({ projectId: "runner-project" }).memories.some((m) => m.content.startsWith("Task completed")));
@@ -216,4 +223,65 @@ test("migration failure rolls back schema changes instead of leaving a partial u
   assert.ok(!(after.prepare("PRAGMA table_info(sessions)").all() as {name:string}[]).some((c) => c.name === "token"));
   assert.equal((after.prepare("SELECT count(*) AS count FROM tasks").get() as {count:number}).count, 2);
   after.close();
+});
+
+test("project settings, decisions and mixed memory scopes share the context budget", () => {
+  const projectId = "mixed";
+  createProject({ id: projectId, name: "Mixed", repo_path: "/fixture" });
+  setContext(projectId, "guidance", "project-only".repeat(1000));
+  createDecision(projectId, { id: "choice", title: "Use SQLite", body: "Project decision" });
+  for (const scope of ["task", "agent_private", "project_shared"] as const) {
+    createMemory(projectId, {
+      id: "mixed-" + scope, scope, task_id: "assigned", session_id: "s",
+      type: "fact", content: scope + " --- " + "abc".repeat(100), source: "agent",
+    });
+  }
+  for (const maxTokens of [1, 18, 35, 100, 300, 1000]) {
+    const result = retrieveProjectContext({ projectId, taskId: "assigned", sessionId: "s", maxTokens });
+    assert.ok(result.tokensUsed <= maxTokens);
+    assert.equal(result.tokensUsed, Math.ceil(result.contextBrief.length / 4));
+    assert.equal(result.memories.length + result.omittedCount, 4);
+    if (maxTokens === 1000) assert.equal(result.memories.length, 4);
+  }
+  const task = retrieveProjectContext({ projectId, taskId: "assigned", sessionId: "s", scopes: ["task", "agent_private"] });
+  assert.doesNotMatch(task.contextBrief, /project-only|project_shared|Project decision/);
+  assert.equal(task.totalCandidates, 2);
+  assert.deepEqual(task.decisions, []);
+});
+
+test("same-CLI profiles retain distinct sessions, assignments and labels", () => {
+  const members = ["first-id", "second-id"].map((id) => ({ id, name: "Reviewer", agent_type: "codex", role: "reviewer" }));
+  const cards = composeTopologyCards({
+    orchestration: { master: null, subagents: members }, branch: null, adapters: {},
+    sessions: [{ id: "run", agent_config_id: "second-id", agent_type: "codex", role: "reviewer", status: "running", active: true, started_at: 1 }],
+    tasks: [{ id: "t", title: "Verify", status: "todo", assigned_agent: "agent:first-id" }],
+  });
+  assert.notEqual(cards[0].name, cards[1].name);
+  assert.deepEqual(cards.map(({ sessionId, working, taskTitle }) => [sessionId, working, taskTitle]), [
+    [null, false, "Verify"], ["run", true, null],
+  ]);
+});
+
+test("checkpoint metadata and ranked text retry as one unit, with a single visible dashboard entry", async () => {
+  const project = "checkpoint-retry";
+  createProject({ id: project, name: "Retry", repo_path: "/fixture" });
+  const target = { projectId: project, sessionId: "a", scope: "project_shared", agent: "claude", origin: "agent" } as const;
+  const input = { summary: "Verified callback", next_steps: ["Review redirect"], files: ["auth.ts"] };
+  db().exec("CREATE TRIGGER checkpoint_failure BEFORE INSERT ON memory_checkpoints BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+  const first = saveCheckpoint(target, input);
+  assert.equal(first.pending, 1);
+  assert.equal(first.captured, false);
+  assert.equal(db().prepare("SELECT id FROM memories WHERE id = ?").get(first.id), undefined);
+  db().exec("DROP TRIGGER checkpoint_failure");
+  const result = retrieveMemories({ projectId: project, maxTokens: 40 });
+  assert.ok(result.tokensUsed <= 40);
+  assert.equal(result.totalCandidates, 1);
+  assert.equal(saveCheckpoint(target, input).id, first.id);
+  saveCheckpoint({ ...target, scope: "agent_private" }, { summary: "Private finding" });
+  const response = await dashboardContext(new Request("http://localhost/"), { params: Promise.resolve({ id: project }) });
+  const detail = await response.json();
+  assert.equal(detail.memories.length, 1);
+  assert.deepEqual(detail.memories[0].checkpoint.next_steps, ["Review redirect"]);
+  assert.doesNotMatch(JSON.stringify(detail), /Private finding/);
+  assert.doesNotMatch(JSON.stringify(result.memories), /"checkpoint":/);
 });

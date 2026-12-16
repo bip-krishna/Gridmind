@@ -1,4 +1,4 @@
-import { captureMemory } from "@/lib/memory-capture";
+import { captureTaskState } from "@/lib/checkpoints";
 import { NextResponse } from "next/server";
 import { authenticateAgent } from "@/lib/internal-auth";
 import { getTask, updateTask, getProject } from "@/lib/db";
@@ -13,7 +13,7 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "task.update");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const { id: taskId } = await params;
@@ -80,20 +80,11 @@ export async function POST(
     sessionId: session.id,
   });
 
-  let memoryCapture = { captured: true, pending: 0 };
+  let memoryCapture = { captured: false, pending: 0 };
 
-  // Auto-record task completion to project memory
-  if (updated.status === "done") {
+  if (task.status !== updated.status) {
     try {
-      memoryCapture = captureMemory(session.project_id, {
-        scope: "project_shared",
-        type: "fact",
-        content: `Task completed: "${updated.title}"${updated.latest_commit ? ` (Commit: ${updated.latest_commit.slice(0, 7)})` : ""}`,
-        importance: 2,
-        source: "task",
-        session_id: session.id,
-        task_id: updated.id,
-      });
+      memoryCapture = captureTaskState(updated, session);
     } catch {
       return NextResponse.json({ error: "Action saved, but memory capture failed. Save the summary with record_memory." }, { status: 500 });
     }
@@ -106,7 +97,7 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "context.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const { id: taskId } = await params;

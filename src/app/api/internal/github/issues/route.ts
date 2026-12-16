@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 const MAX_ISSUES = 30;
 
 export async function GET(req: Request) {
-  const auth = authenticateAgent(req);
+  const auth = authenticateAgent(req, "github.read");
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const project = getProject(auth.session.project_id);

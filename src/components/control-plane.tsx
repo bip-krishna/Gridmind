@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn, extractRepoName } from "@/lib/utils";
-import { useProjectPoll, useSSE } from "@/lib/hooks";
+import { readProjectData, useProjectPoll, useSSE } from "@/lib/hooks";
 import { Button, Card, CardHeader, Dot, Empty, Input, Spinner, StatusIndicator } from "@/components/ui";
 import { ThemeToggle } from "@/components/theme-provider";
 import { animateTabSwitch, animateListItems } from "@/lib/animations";
@@ -321,14 +321,14 @@ export function ControlPlane({
                   <ActivityFeed projectId={projectId} refreshKey={refreshKey} />
                 </div>
                 <div className="xl:col-span-2">
-                  <AgentsPanel projectId={projectId} refreshKey={refreshKey} compact onOpenFull={() => setTab("agents")} />
+                  <AgentsPanel projectId={projectId} refreshKey={refreshKey} compact onOpenSession={openSession} onOpenFull={() => setTab("agents")} />
                 </div>
               </div>
               <OverviewPanels projectId={projectId} refreshKey={refreshKey} onOpenSetup={() => setTab("agentsetup")} />
             </div>
           )}
           {tab === "agents" && (
-            <AgentsPanel projectId={projectId} refreshKey={refreshKey} focusSessionId={focusSessionId} onFocusConsumed={() => setFocusSessionId(null)} />
+            <AgentsPanel key={projectId} projectId={projectId} refreshKey={refreshKey} onOpenSetup={() => setTab("agentsetup")} focusSessionId={focusSessionId} onFocusConsumed={() => setFocusSessionId(null)} />
           )}
           {tab === "terminal" && <TerminalPanel key={projectId} projectId={projectId} repoPath={repoPath} />}
           {tab === "tasks" && <TasksPanel projectId={projectId} refreshKey={refreshKey} />}
@@ -364,11 +364,9 @@ function OverviewHeader({
   useEffect(() => {
     let mounted = true;
     Promise.all([
-      ...["git", "tasks", "agents"].map(async (resource) => {
-        const response = await fetch(`/api/projects/${projectId}/${resource}`);
-        if (!response.ok) throw new Error("The project summary could not be loaded. Use Refresh to try again.");
-        return response.json();
-      }),
+      readProjectData<typeof data>(`/api/projects/${projectId}/git`, refreshKey),
+      readProjectData<typeof tasks>(`/api/projects/${projectId}/tasks`, refreshKey),
+      readProjectData<typeof sessions>(`/api/projects/${projectId}/agents?summary=1`, refreshKey),
     ]).then(([g, t, s]) => {
       if (!mounted) return;
       setData(g);
@@ -656,10 +654,10 @@ function OverviewTeam({
   useEffect(() => {
     let mounted = true;
     Promise.all([
-      fetch(`/api/projects/${projectId}/agentsetup`).then((r) => r.json()).catch(() => ({})),
-      fetch(`/api/projects/${projectId}/agents`).then((r) => r.json()).catch(() => ({})),
-      fetch(`/api/projects/${projectId}/tasks`).then((r) => r.json()).catch(() => ({})),
-      fetch(`/api/projects/${projectId}/git`).then((r) => r.json()).catch(() => ({})),
+      readProjectData(`/api/projects/${projectId}/agentsetup`, refreshKey).catch(() => ({})),
+      readProjectData(`/api/projects/${projectId}/agents?summary=1`, refreshKey).catch(() => ({})),
+      readProjectData(`/api/projects/${projectId}/tasks`, refreshKey).catch(() => ({})),
+      readProjectData(`/api/projects/${projectId}/git`, refreshKey).catch(() => ({})),
     ]).then(([set, ag, tk, g]) => {
       if (!mounted) return;
       setState({
@@ -793,8 +791,9 @@ function MasterLaunchForm({
 
   useEffect(() => {
     let mounted = true;
-    fetch(`/api/projects/${projectId}/agentsetup`)
-      .then((r) => r.json())
+    readProjectData<{ orchestration?: { master: { name: string; agent_type: string } | null } }>(
+      `/api/projects/${projectId}/agentsetup`, refreshKey
+    )
       .then((d) => {
         if (!mounted) return;
         setMasterName(d.orchestration?.master?.name ?? null);
@@ -861,8 +860,7 @@ function TaskSummary({ projectId, refreshKey }: { projectId: string; refreshKey:
   const [tasks, setTasks] = useState<{ status: string; title: string; id: string }[]>([]);
   useEffect(() => {
     let mounted = true;
-    fetch(`/api/projects/${projectId}/tasks`)
-      .then((r) => r.json())
+    readProjectData<{ tasks: typeof tasks }>(`/api/projects/${projectId}/tasks`, refreshKey)
       .then((d) => {
         if (mounted) setTasks(d.tasks ?? []);
       })

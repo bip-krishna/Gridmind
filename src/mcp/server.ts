@@ -12,9 +12,9 @@ export type ServerOptions = {
 };
 
 /**
- * Creates and configures the GridMind MCP Server with all 19 tools:
+ * Creates the authenticated dashboard MCP bridge.
  * - Read tools (4)
- * - Write tools (4)
+ * - Write tools (5)
  * - Handoff tools (3)
  * - Git tools (5)
  * - GitHub tools (3)
@@ -30,7 +30,7 @@ export function createGridMindMcpServer(options?: ServerOptions): McpServer {
   // Register READ tools (1. get_session_context, 2. get_context, 3. search_memory, 5. get_task)
   registerReadTools(server, client);
 
-  // Register WRITE tools (4. record_memory, 6. update_task_status, 7. record_decision, 8. emit_event)
+  // Register memory, checkpoint, task, decision and event tools.
   registerWriteTools(server, client);
 
   // Register HANDOFF tools (Stage 5B: create_handoff, get_handoffs, accept_handoff)

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { listSharedCheckpoints } from "@/lib/checkpoints";
 import { getProject, listContext, setContext, deleteContext, buildContextBrief, listMemories } from "@/lib/db";
 import { publish } from "@/lib/events";
 
@@ -11,10 +12,12 @@ export async function GET(
   const { id } = await params;
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: "not found" }, { status: 404 });
+  const checkpoints = listSharedCheckpoints(id);
   return NextResponse.json({
     context: listContext(id),
     brief: buildContextBrief(id),
-    memories: listMemories(id, { scope: "project_shared", includeArchived: false }),
+    memories: listMemories(id, { scope: "project_shared", includeArchived: false })
+      .map(memory => ({ ...memory, checkpoint: checkpoints.get(memory.id) })),
   });
 }
 
